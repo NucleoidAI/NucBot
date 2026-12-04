@@ -29,4 +29,4 @@ _.log
 
 # local sync state and config
 .nucbot
-config.json
+/config.json

@@ -1,0 +1,8 @@
+{
+  "model": "openrouter/anthropic/claude-sonnet-5.5",
+  "enabled_providers": ["openrouter"],
+  "small_model": "openrouter/anthropic/claude-sonnet-5.5",
+  "default_agent": "nucbot",
+  "share": "disabled",
+  "autoupdate": false
+}
