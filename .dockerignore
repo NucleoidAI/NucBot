@@ -1,0 +1,13 @@
+node_modules
+dist
+.env
+.git
+.DS_Store
+engine/node_modules
+engine/package.json
+engine/package-lock.json
+engine/bun.lock
+config.json
+output.txt
+extractTestDefinitions.js
+.claude

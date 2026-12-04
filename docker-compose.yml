@@ -1,0 +1,12 @@
+services:
+  nucbot:
+    build: .
+    restart: unless-stopped
+    env_file: .env
+    volumes:
+      - nucbot-data:/data
+      - nucbot-agent-home:/home/agent
+
+volumes:
+  nucbot-data:
+  nucbot-agent-home:
