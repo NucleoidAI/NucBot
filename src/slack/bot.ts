@@ -92,7 +92,7 @@ const help = (current: string) => [
   "*NucBot* works through agents: `manager` runs Linear and hands out work, `coder` changes code and opens pull requests, `docs` writes documents in Linear.",
   "• `@nucbot <message>`: this channel's default agent replies in a thread; keep writing in the thread to continue with the same agent.",
   `• \`@nucbot coder <message>\`: talk to one agent directly (${agentList()}). The thread stays with that agent.`,
-  "• `@nucbot /<command> …`: run a command; `@nucbot commands` lists them. A command can pick its own agent.",
+  "• `@nucbot /<command> …` or `/nucbot <command> …`: run a command; `@nucbot commands` lists them. A command can pick its own agent. A message that starts with `/` is taken by Slack, so use `/nucbot standup` in DMs and threads.",
   "• `@nucbot schedule add hafta içi 09:00 /standup`: run a message on a schedule here (`→ @person` sends it to people's DMs instead); `schedule` lists, `schedule rm 3` removes.",
   `• \`@nucbot agent coder\`: set this channel's default agent (\`agent -\` resets it, \`agent\` shows it). Now: \`${agentName(current)}\`.`,
   "• Pick a repository by adding `owner/repo` or a GitHub link to your message.",
@@ -184,6 +184,29 @@ export class SlackBot {
         user: event.user,
         team: context.teamId,
         text: event.text,
+      })
+    })
+
+    this.app.command("/nucbot", async ({ command, ack, respond, context }) => {
+      await ack()
+      const input = command.text.trim()
+      const shown = `/nucbot ${input}`.trim().replace(/`/g, "'")
+      const posted = await this.client.chat
+        .postMessage({ channel: command.channel_id, text: `<@${command.user_id}>: \`${shown}\`` })
+        .catch(() => undefined)
+      if (!posted?.ts) {
+        await respond({
+          response_type: "ephemeral",
+          text: "I can't post in this conversation. Invite me with `/invite @nucbot`, or send me a DM.",
+        }).catch(() => {})
+        return
+      }
+      this.enqueue({
+        channel: command.channel_id,
+        threadTs: posted.ts,
+        user: command.user_id,
+        team: context.teamId,
+        text: await this.slashText(input),
       })
     })
 
@@ -353,6 +376,16 @@ export class SlackBot {
     ]
       .filter(Boolean)
       .join(" ")
+  }
+
+  private async slashText(text: string): Promise<string> {
+    const lead = text.match(/^\S+\s+/)?.[0] ?? ""
+    const head = lead && agentFor(lead.trim()) ? lead : ""
+    const rest = text.slice(head.length)
+    const word = rest.match(/^[\w-]+(?=\s|$)/)?.[0]?.toLowerCase()
+    if (!word) return text
+    const known = (await this.commands()).some((c) => c.name === word)
+    return known ? `${head}/${rest}` : text
   }
 
   private async interpret(input: string): Promise<Parsed> {

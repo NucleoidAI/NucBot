@@ -22,6 +22,11 @@ features:
   bot_user:
     display_name: nucbot
     always_online: true
+  slash_commands:
+    - command: /nucbot
+      description: Run a NucBot command or send it a message
+      usage_hint: "standup | bug … | coder … | schedule | help"
+      should_escape: true
 oauth_config:
   scopes:
     bot:
@@ -29,6 +34,7 @@ oauth_config:
       - channels:history
       - channels:read
       - chat:write
+      - commands
       - emoji:read
       - groups:history
       - groups:read
