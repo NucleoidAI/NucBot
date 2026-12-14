@@ -70,7 +70,7 @@ export function startAdmin({ bot, history, definitions, apply, pendingApply, lin
     (handler: (req: Request & { params: Record<string, string> }) => Promise<Response> | Response) =>
     async (req: Request & { params: Record<string, string> }) => {
       if (!authorized(req)) return fail(401, "Not signed in")
-      if (req.method !== "GET" && !req.headers.get("content-type")?.includes("application/json"))
+      if (req.method !== "GET" && req.method !== "DELETE" && !req.headers.get("content-type")?.includes("application/json"))
         return fail(415, "Send JSON")
       try {
         return await handler(req)
