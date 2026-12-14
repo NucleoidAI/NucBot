@@ -4,7 +4,7 @@ import path from "node:path"
 import { mkdir, readdir, readFile, stat, writeFile } from "node:fs/promises"
 import { promisify } from "node:util"
 import { ask, readInput, watchInterrupt, type Completer } from "./input.ts"
-import { DEFAULT_MODEL, type Engine, type EngineEvent } from "../engine.ts"
+import { defaultModel, type Engine, type EngineEvent } from "../engine.ts"
 import { explainError, printBody, relPath, renderDiff, Turn } from "./render.ts"
 import { MarkdownLines } from "./markdown.ts"
 import { brand, c, columns, hold, println, release, relTime, setSpinner, stopSpinner, truncate } from "./term.ts"
@@ -44,6 +44,21 @@ function parseModel(value: string): ModelRef | undefined {
   return { providerID: value.slice(0, i), modelID: value.slice(i + 1) }
 }
 
+function describeInput(input: Record<string, any> | undefined): string[] {
+  if (!input) return [c.dim("(details not available)")]
+  const width = columns() - 6
+  const lines: string[] = []
+  for (const [key, value] of Object.entries(input)) {
+    if (value === undefined || value === null || value === "") continue
+    const text = typeof value === "string" ? value : JSON.stringify(value)
+    const [first = "", ...rest] = text.split("\n")
+    lines.push(`${c.dim(`${key}:`)} ${truncate(first, width - key.length - 2)}`)
+    for (const line of rest.slice(0, 6)) lines.push(`  ${truncate(line, width - 2)}`)
+    if (rest.length > 6) lines.push(c.dim(`  … ${rest.length - 6} more lines`))
+  }
+  return lines.length ? lines : [c.dim("(no arguments)")]
+}
+
 const MIME: Record<string, string> = {
   ".png": "image/png",
   ".jpg": "image/jpeg",
@@ -61,6 +76,7 @@ export class App {
   private files: string[] = []
   private lastSessions: { id: string }[] = []
   private permissionQueue: Promise<void> = Promise.resolve()
+  private toolInputs = new Map<string, Record<string, any>>()
   private activeTurn?: Turn
   private stopKeys?: () => void
   private interruptedAt = 0
@@ -88,7 +104,7 @@ export class App {
 
   get modelLabel(): string {
     const m = this.model
-    return m ? `${m.providerID}/${m.modelID}` : (DEFAULT_MODEL ?? "default")
+    return m ? `${m.providerID}/${m.modelID}` : defaultModel()
   }
 
   async newSession() {
@@ -123,6 +139,10 @@ export class App {
   private onEvent(event: EngineEvent) {
     this.activeTurn?.handle(event)
     const p = event.properties
+    if (event.type === "message.part.updated" && p.part?.type === "tool" && p.part.state?.input) {
+      this.toolInputs.set(p.part.callID, p.part.state.input)
+      if (this.toolInputs.size > 200) this.toolInputs.delete(this.toolInputs.keys().next().value!)
+    }
     if (p.sessionID !== this.sessionID) return
     if (event.type === "permission.asked") this.enqueue(() => this.handlePermission(p as any))
     else if (event.type === "question.asked") this.enqueue(() => this.handleQuestion(p as any))
@@ -151,7 +171,7 @@ export class App {
     metadata: Record<string, any>
     tool?: { callID: string }
   }) {
-    const { title, body } = this.describePermission(req)
+    const { title, body } = this.describePermission({ ...req, input: req.tool ? this.toolInputs.get(req.tool.callID) : undefined })
     if (this.options.autoApprove) {
       await this.client.permission.reply({ requestID: req.id, reply: "once" })
       return
@@ -192,8 +212,15 @@ export class App {
     this.resumeKeys()
   }
 
-  private describePermission(req: { permission: string; patterns: string[]; metadata: Record<string, any> }): { title: string; body: string[] } {
+  private describePermission(req: { permission: string; patterns: string[]; metadata: Record<string, any>; input?: Record<string, any> }): {
+    title: string
+    body: string[]
+  } {
     const meta = req.metadata ?? {}
+    if (req.permission.startsWith("linear_")) {
+      const action = req.permission.slice("linear_".length).replace(/_/g, " ")
+      return { title: `Linear: ${action}`, body: describeInput(req.input) }
+    }
     switch (req.permission) {
       case "edit": {
         const file = relPath(this.cwd, meta.filepath ?? req.patterns[0])
@@ -598,7 +625,7 @@ export class App {
       if (fuzzy?.length) {
         println(c.yellow(`  "${arg}" matches several models:`))
         for (const m of fuzzy.slice(0, 15)) println(`    ${m.id}`)
-      } else println(c.red(`  Unknown model "${arg}". ${ref ? "Is its API key set (e.g. OPENROUTER_API_KEY)?" : "Use /models to list them."}`))
+      } else println(c.red(`  Unknown model "${arg}". ${ref ? "Is its API key set (OPENCODE_API_KEY or OPENROUTER_API_KEY)?" : "Use /models to list them."}`))
       return
     }
     this.explicitModel = parseModel(pick.id)
@@ -608,7 +635,7 @@ export class App {
   private async listModels(filter: string) {
     const models = (await this.availableModels()).filter((m) => !filter || m.id.toLowerCase().includes(filter.toLowerCase()))
     if (!models.length) {
-      println(c.dim("  No models found. Set OPENROUTER_API_KEY and restart."))
+      println(c.dim("  No models found. Set OPENCODE_API_KEY or OPENROUTER_API_KEY and restart."))
       return
     }
     println()

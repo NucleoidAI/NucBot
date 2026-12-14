@@ -1,0 +1,175 @@
+import { waited, type HookEvent } from "./catalog.ts"
+
+export type IssueNode = {
+  id: string
+  identifier: string
+  title: string
+  url: string
+  createdAt: string
+  updatedAt: string
+  state?: { name: string; type?: string } | null
+  assignee?: { id: string; name: string } | null
+  creator?: { id: string; name: string } | null
+  team?: { key: string } | null
+  history?: {
+    nodes: {
+      createdAt: string
+      actor?: { id: string; name: string } | null
+      fromState?: { name: string } | null
+      toState?: { name: string } | null
+      toAssignee?: { id: string; name: string } | null
+    }[]
+  }
+  comments?: { nodes: { id: string; createdAt: string; body: string; user?: { id: string; name: string } | null }[] }
+}
+
+const ISSUE = `id identifier title url createdAt updatedAt state { name type } assignee { id name } creator { id name } team { key }`
+
+export async function linearQuery<T>(key: string, query: string, variables: Record<string, unknown>): Promise<T> {
+  const res = await fetch("https://api.linear.app/graphql", {
+    method: "POST",
+    headers: { authorization: key, "content-type": "application/json" },
+    body: JSON.stringify({ query, variables }),
+    signal: AbortSignal.timeout(20_000),
+  })
+  if (!res.ok) throw new Error(`Linear answered ${res.status}`)
+  const body = (await res.json()) as { data?: T; errors?: { message: string }[] }
+  if (body.errors?.length) throw new Error(`Linear: ${body.errors[0]!.message}`)
+  return body.data as T
+}
+
+export async function recentIssues(key: string, since: number, maxPages = 4): Promise<{ issues: IssueNode[]; teams: string[] }> {
+  const issues: IssueNode[] = []
+  let teams: string[] = []
+  let after: string | undefined
+  for (let page = 0; page < maxPages; page++) {
+    const data = await linearQuery<any>(
+      key,
+      `query($since: DateTimeOrDuration!, $after: String) {
+        teams { nodes { key } }
+        issues(filter: { updatedAt: { gte: $since } }, first: 50, after: $after, orderBy: updatedAt) {
+          pageInfo { hasNextPage endCursor }
+          nodes {
+            ${ISSUE}
+            history(first: 20) { nodes { createdAt actor { id name } fromState { name } toState { name } toAssignee { id name } } }
+            comments(first: 20, filter: { createdAt: { gte: $since } }) { nodes { id createdAt body user { id name } } }
+          }
+        }
+      }`,
+      { since: new Date(since).toISOString(), after },
+    )
+    teams = (data.teams?.nodes ?? []).map((t: { key: string }) => t.key)
+    issues.push(...(data.issues?.nodes ?? []))
+    if (!data.issues?.pageInfo?.hasNextPage) break
+    after = data.issues.pageInfo.endCursor
+  }
+  return { issues, teams }
+}
+
+export async function issueByIdentifier(key: string, identifier: string): Promise<IssueNode | undefined> {
+  const data = await linearQuery<{ issue?: IssueNode }>(key, `query($id: String!) { issue(id: $id) { ${ISSUE} } }`, { id: identifier }).catch(() => undefined)
+  return data?.issue ?? undefined
+}
+
+export async function idleIssues(key: string, status: string, days: number, team: string): Promise<IssueNode[]> {
+  const data = await linearQuery<{ issues: { nodes: IssueNode[] } }>(
+    key,
+    `query($status: String!, $before: DateTimeOrDuration!, $team: TeamFilter) {
+      issues(filter: { state: { name: { eqIgnoreCase: $status } }, updatedAt: { lt: $before }, team: $team }, first: 50) { nodes { ${ISSUE} } }
+    }`,
+    { status, before: `-P${days}D`, team: team ? { key: { eq: team } } : undefined },
+  )
+  return data.issues.nodes
+}
+
+function slack(text: string): string {
+  return text.replace(/[<>|]/g, " ").replace(/&/g, "&amp;")
+}
+
+export function issueVars(issue: Pick<IssueNode, "identifier" | "title" | "url" | "state" | "assignee" | "team">): Record<string, string> {
+  return {
+    "issue.link": `<${issue.url}|${issue.identifier} ${slack(issue.title)}>`,
+    "issue.id": issue.identifier,
+    "issue.title": issue.title,
+    "issue.url": issue.url,
+    "issue.status": issue.state?.name ?? "",
+    "issue.assignee": issue.assignee?.name ?? "nobody",
+    "issue.team": issue.team?.key ?? "",
+  }
+}
+
+function issuePeople(issue: IssueNode): Record<string, string> {
+  return issue.assignee ? { "issue.assignee": issue.assignee.id } : {}
+}
+
+export function issueEvents(issue: IssueNode, since: number): HookEvent[] {
+  const events: HookEvent[] = []
+  const at = (value: string) => Date.parse(value)
+  const vars = issueVars(issue)
+  const common = { issueId: issue.identifier, team: issue.team?.key, status: issue.state?.name }
+  if (at(issue.createdAt) >= since)
+    events.push({
+      type: "issue.created",
+      key: `issue.created:${issue.id}`,
+      at: at(issue.createdAt),
+      summary: `${issue.identifier} created`,
+      ...common,
+      people: { ...issuePeople(issue), ...(issue.creator ? { actor: issue.creator.id } : {}) },
+      vars: { ...vars, actor: issue.creator?.name ?? "someone" },
+    })
+  for (const entry of issue.history?.nodes ?? []) {
+    if (at(entry.createdAt) < since) continue
+    const actor = entry.actor?.name ?? "Linear"
+    const people = { ...issuePeople(issue), ...(entry.actor ? { actor: entry.actor.id } : {}) }
+    if (entry.toState)
+      events.push({
+        type: "issue.status",
+        key: `issue.status:${issue.id}:${entry.createdAt}`,
+        at: at(entry.createdAt),
+        summary: `${issue.identifier} moved to ${entry.toState.name}`,
+        ...common,
+        status: entry.toState.name,
+        people,
+        vars: { ...vars, "issue.status": entry.toState.name, from: entry.fromState?.name ?? "nothing", to: entry.toState.name, actor },
+      })
+    if (entry.toAssignee)
+      events.push({
+        type: "issue.assigned",
+        key: `issue.assigned:${issue.id}:${entry.createdAt}`,
+        at: at(entry.createdAt),
+        summary: `${issue.identifier} assigned to ${entry.toAssignee.name}`,
+        ...common,
+        people: { ...people, "issue.assignee": entry.toAssignee.id },
+        vars: { ...vars, "issue.assignee": entry.toAssignee.name, actor },
+      })
+  }
+  for (const comment of issue.comments?.nodes ?? []) {
+    if (at(comment.createdAt) < since) continue
+    const text = comment.body.replace(/\s+/g, " ").trim()
+    events.push({
+      type: "issue.commented",
+      key: `issue.commented:${comment.id}`,
+      at: at(comment.createdAt),
+      summary: `${comment.user?.name ?? "Someone"} commented on ${issue.identifier}`,
+      ...common,
+      people: { ...issuePeople(issue), ...(comment.user ? { actor: comment.user.id } : {}) },
+      vars: { ...vars, actor: comment.user?.name ?? "someone", comment: text.length > 300 ? `${text.slice(0, 297)}…` : text },
+    })
+  }
+  return events
+}
+
+export function idleEvent(issue: IssueNode, now: number): HookEvent {
+  const waiting = waited(now - Date.parse(issue.updatedAt))
+  return {
+    type: "issue.idle",
+    key: `issue.idle:${issue.id}:${issue.updatedAt}`,
+    at: now,
+    summary: `${issue.identifier} has had no activity for ${waiting}`,
+    issueId: issue.identifier,
+    team: issue.team?.key,
+    status: issue.state?.name,
+    people: issuePeople(issue),
+    vars: { ...issueVars(issue), waiting },
+  }
+}

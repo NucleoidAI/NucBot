@@ -1,20 +1,27 @@
 import { App, LogLevel } from "@slack/bolt"
+import { Cron } from "croner"
 import type { WebClient } from "@slack/web-api"
-import type { OpencodeClient } from "@opencode-ai/sdk/v2"
+import type { Command, OpencodeClient } from "@opencode-ai/sdk/v2"
 import type { Engine } from "../engine.ts"
 import { runTurn, type ToolStep, type TurnResult } from "../core/turn.ts"
-import { RepoNotAccessible, type RepoRef } from "../github/app.ts"
+import { RepoNotAccessible, type RepoRef } from "../github/account.ts"
 import { findRepoCandidates, parseRepo, repoKey, type RepoCache } from "../server/repos.ts"
-import type { Store } from "../server/store.ts"
+import type { History } from "../server/history.ts"
+import type { Schedule, Store } from "../server/store.ts"
+import type { SlackPerson, Team } from "../server/team.ts"
+import type { SlackMessage } from "../hooks/threads.ts"
+import { formatTime, nextRun, parseWhen, TIMEZONE } from "./schedule.ts"
 
 export type SlackBotOptions = {
   botToken: string
   appToken: string
   engine: Engine
+  coderEngine?: Engine
   repos: RepoCache
   store: Store
+  history?: History
+  team?: Team
   agent: string
-  model?: { providerID: string; modelID: string }
 }
 
 type Incoming = {
@@ -23,7 +30,50 @@ type Incoming = {
   user: string
   team?: string
   text: string
+  raw?: string
+  scheduleId?: number
 }
+
+export type RunningInfo = {
+  key: string
+  runId?: number
+  scheduleId?: number
+  channel: string
+  threadTs: string
+  user: string
+  agent: string
+  repo?: string
+  text: string
+  startedAt: number
+  current: string
+  steps: number
+}
+
+export type ScheduleView = Schedule & { nextRunAt?: number; channelName: string; targetNames: string[]; createdByName: string }
+
+type SlashCommand = { name: string; arguments: string; agent?: string }
+
+type Parsed = { error: string } | { text: string; picked?: string; command?: SlashCommand }
+
+export const SLACK_AGENTS: Record<string, string> = {
+  manager: "nucbot-manager",
+  coder: "nucbot-coder",
+  docs: "nucbot-docs",
+}
+
+const CODER = "nucbot-coder"
+
+function agentFor(word: string): string | undefined {
+  const name = word.toLowerCase().replace(/:$/, "")
+  if (SLACK_AGENTS[name]) return SLACK_AGENTS[name]
+  return Object.values(SLACK_AGENTS).includes(name) ? name : undefined
+}
+
+function agentName(agent: string): string {
+  return Object.entries(SLACK_AGENTS).find(([, id]) => id === agent)?.[0] ?? agent
+}
+
+const agentList = () => Object.keys(SLACK_AGENTS).map((n) => `\`${n}\``).join(", ")
 
 const TOOL_LABELS: Record<string, string> = {
   read: "Reading",
@@ -38,17 +88,30 @@ const TOOL_LABELS: Record<string, string> = {
   lsp: "LSP",
 }
 
-const HELP = [
-  "*NucBot* answers questions about your repositories.",
-  "• `@nucbot <question>`: I reply in a thread; keep writing in the thread to continue the conversation.",
+const help = (current: string) => [
+  "*NucBot* works through agents: `manager` runs Linear and hands out work, `coder` changes code and opens pull requests, `docs` writes documents in Linear.",
+  "• `@nucbot <message>`: this channel's default agent replies in a thread; keep writing in the thread to continue with the same agent.",
+  `• \`@nucbot coder <message>\`: talk to one agent directly (${agentList()}). The thread stays with that agent.`,
+  "• `@nucbot /<command> …`: run a command; `@nucbot commands` lists them. A command can pick its own agent.",
+  "• `@nucbot schedule add hafta içi 09:00 /standup`: run a message on a schedule here (`→ @person` sends it to people's DMs instead); `schedule` lists, `schedule rm 3` removes.",
+  `• \`@nucbot agent coder\`: set this channel's default agent (\`agent -\` resets it, \`agent\` shows it). Now: \`${agentName(current)}\`.`,
   "• Pick a repository by adding `owner/repo` or a GitHub link to your message.",
   "• `@nucbot repo owner/repo`: set this channel's default repository (`repo -` clears it).",
   "• `@nucbot stop`: stop the work running in this thread.",
-  "For now I am read-only: I read, search and explain code; I don't change files.",
 ].join("\n")
 
 function stepLabel(step: ToolStep): string {
   const input = step.input
+  if (step.tool.startsWith("linear_")) {
+    const action = step.tool.slice("linear_".length).replace(/_/g, " ")
+    const subject = String(input.id ?? input.issueId ?? input.query ?? input.title ?? "").replace(/\s+/g, " ").slice(0, 80)
+    return subject ? `Linear ${action}: \`${subject.replace(/`/g, "'")}\`` : `Linear ${action}`
+  }
+  if (step.tool.startsWith("granola_")) {
+    const action = step.tool.slice("granola_".length).replace(/_/g, " ")
+    const subject = String(input.query || (Array.isArray(input.ids) ? input.ids.join(", ") : "") || input.folder || "").replace(/\s+/g, " ").slice(0, 80)
+    return subject ? `Granola ${action}: \`${subject.replace(/`/g, "'")}\`` : `Granola ${action}`
+  }
   const name = TOOL_LABELS[step.tool] ?? step.tool
   const arg =
     input.filePath ?? input.pattern ?? input.command ?? input.url ?? input.query ?? input.path ?? step.title ?? ""
@@ -67,6 +130,19 @@ function summarize(result: TurnResult, steps: number): string {
   return parts.filter(Boolean).join(" · ")
 }
 
+function longTime(ms: number): string {
+  const text = new Intl.DateTimeFormat("en-GB", { timeZone: TIMEZONE, weekday: "long", day: "numeric", month: "long", year: "numeric", hour: "2-digit", minute: "2-digit" }).format(new Date(ms))
+  return `${text} (${TIMEZONE}, ${new Date(ms).toISOString()})`
+}
+
+function commandContext(name: string, previous: number | undefined): string {
+  return [
+    "# This run",
+    `Now: ${longTime(Date.now())}.`,
+    previous ? `\`/${name}\` last ran in this conversation on ${longTime(previous)}.` : `\`/${name}\` has not run in this conversation before.`,
+  ].join("\n")
+}
+
 function chunks(text: string, size = 11_000): string[] {
   const out: string[] = []
   let rest = text
@@ -82,7 +158,14 @@ function chunks(text: string, size = 11_000): string[] {
 export class SlackBot {
   readonly app: App
   private queues = new Map<string, Promise<void>>()
-  private running = new Map<string, { client: OpencodeClient; sessionID: string }>()
+  private running = new Map<string, { client: OpencodeClient; sessionID: string; info: RunningInfo }>()
+  private channelNames = new Map<string, string>()
+  private workspaceUrl?: string
+  private jobs = new Map<number, Cron>()
+  private names = new Map<string, string>()
+  private botId?: string
+  private channelWatcher?: (channel: string, message: SlackMessage) => void
+  private emojiCache?: { at: number; list?: Record<string, string> }
 
   constructor(private readonly options: SlackBotOptions) {
     this.app = new App({
@@ -115,6 +198,12 @@ export class SlackBot {
         ts: string
         thread_ts?: string
         user_team?: string
+        message?: SlackMessage
+      }
+      if (m.channel_type === "channel" || m.channel_type === "group") {
+        const seen = m.subtype === "message_changed" ? m.message : (m as SlackMessage)
+        if (seen && seen.bot_id !== this.botId && m.subtype !== "message_deleted") this.channelWatcher?.(m.channel, seen)
+        return
       }
       if (m.channel_type !== "im" || m.subtype || m.bot_id || !m.user || !m.text) return
       if (this.isExternal(m, context.teamId)) return
@@ -124,9 +213,15 @@ export class SlackBot {
 
   async start() {
     await this.app.start()
+    const auth = await this.client.auth.test().catch(() => undefined)
+    this.workspaceUrl = auth?.url
+    this.botId = auth?.bot_id
+    for (const schedule of this.options.store.schedules()) this.register(schedule)
   }
 
   async stop() {
+    for (const job of this.jobs.values()) job.stop()
+    this.jobs.clear()
     await this.app.stop()
   }
 
@@ -141,9 +236,15 @@ export class SlackBot {
       void this.abort(key, msg)
       return
     }
+    this.submit(key, msg, () => this.handle(key, { ...msg, text, raw: msg.text }))
+  }
+
+  private submit(key: string, msg: Incoming, work: () => Promise<unknown>) {
     const previous = this.queues.get(key) ?? Promise.resolve()
     const next = previous
-      .then(() => this.handle(key, { ...msg, text }))
+      .then(async () => {
+        await work()
+      })
       .catch((err: unknown) => this.reply(msg, `✘ ${err instanceof Error ? err.message : String(err)}`))
       .finally(() => {
         if (this.queues.get(key) === next) this.queues.delete(key)
@@ -182,7 +283,33 @@ export class SlackBot {
 
   private async handle(key: string, msg: Incoming) {
     const { store, repos, engine } = this.options
-    if (!msg.text || /^help$/i.test(msg.text)) return this.reply(msg, HELP)
+    const channelAgent = () => store.channelAgent(msg.channel) ?? this.options.agent
+    if (!msg.text || /^help$/i.test(msg.text)) return this.reply(msg, help(channelAgent()))
+
+    const agentCommand = msg.text.match(/^agent(?:\s+(\S+))?$/i)
+    if (agentCommand) {
+      const value = agentCommand[1]
+      if (!value) return this.reply(msg, `This channel's default agent: \`${agentName(channelAgent())}\`.`)
+      if (value === "-") {
+        store.setChannelAgent(msg.channel, undefined)
+        return this.reply(msg, `This channel's default agent is back to \`${agentName(this.options.agent)}\`.`)
+      }
+      const agent = agentFor(value)
+      if (!agent) return this.reply(msg, `Unknown agent \`${value}\`. Use one of ${agentList()}.`)
+      store.setChannelAgent(msg.channel, agent)
+      return this.reply(msg, `This channel's default agent is now \`${agentName(agent)}\`.`)
+    }
+
+    if (/^commands$/i.test(msg.text)) {
+      const commands = await this.commands()
+      if (!commands.length) return this.reply(msg, "No commands are set up.")
+      return this.reply(
+        msg,
+        commands
+          .map((c) => `• \`/${c.name}\`${c.agent ? ` (${agentName(c.agent)})` : ""}${c.description ? `: ${c.description}` : ""}`)
+          .join("\n"),
+      )
+    }
 
     const repoCommand = msg.text.match(/^repo(?:\s+(\S+))?$/i)
     if (repoCommand) {
@@ -202,11 +329,58 @@ export class SlackBot {
       return this.reply(msg, `This channel's default repository is now \`${repoKey(ref)}\`.`)
     }
 
+    const scheduleCommand = msg.text.match(/^schedules?(?:\s+([\s\S]*))?$/i)
+    if (scheduleCommand) return this.scheduleCommand(msg, (scheduleCommand[1] ?? "").trim())
+
+    const parsed = await this.interpret(msg.text)
+    if ("error" in parsed) return this.reply(msg, parsed.error)
+    msg = { ...msg, text: parsed.text }
     const { ref, note } = await this.resolveRepo(msg)
     if (note) return this.reply(msg, `✘ ${note}`)
-    const directory = ref ? await repos.checkout(ref) : await repos.scratch()
+    const agent = parsed.command?.agent ?? parsed.picked ?? store.thread(key)?.agent ?? channelAgent()
+    const refused = this.refusal(msg.user, agent)
+    if (refused) return this.reply(msg, refused)
+    await this.launch(key, msg, agent, ref, parsed.command)
+  }
+
+  private refusal(user: string, agent: string): string | undefined {
+    const team = this.options.team
+    if (!team || team.canUse(user, agent)) return undefined
+    const allowed = team.allowedAgents(user, Object.values(SLACK_AGENTS)).map(agentName)
+    return [
+      `You cannot use the \`${agentName(agent)}\` agent. An admin can give you access on the Team page of the NucBot admin.`,
+      allowed.length ? `You can use ${allowed.map((a) => `\`${a}\``).join(", ")}: start your message with its name, e.g. \`@nucbot ${allowed[0]} …\`.` : "",
+    ]
+      .filter(Boolean)
+      .join(" ")
+  }
+
+  private async interpret(input: string): Promise<Parsed> {
+    let text = input
+    const prefix = text.match(/^(\S+)(?:\s+([\s\S]*))?$/)
+    const picked = prefix ? agentFor(prefix[1]!) : undefined
+    if (picked) {
+      text = (prefix![2] ?? "").trim()
+      if (!text) return { error: `Write your message after \`${agentName(picked)}\`, e.g. \`@nucbot ${agentName(picked)} …\`.` }
+    }
+    const slash = text.match(/^\/([\w-]+)(?:\s+([\s\S]*))?$/)
+    if (!slash) return { text, picked }
+    const found = (await this.commands()).find((c) => c.name === slash[1]!.toLowerCase())
+    if (!found) return { error: `Unknown command \`/${slash[1]}\`. \`@nucbot commands\` lists them.` }
+    return { text, picked, command: { name: found.name, arguments: (slash[2] ?? "").trim(), agent: found.agent } }
+  }
+
+  private async launch(key: string, msg: Incoming, agent: string, ref: RepoRef | undefined, command?: SlashCommand) {
+    const { store, repos, engine } = this.options
+    const coding = agent === CODER
+    const runner = coding ? this.options.coderEngine : engine
+    if (!runner)
+      return this.reply(msg, "✘ The coder needs a GitHub login on the server (`gh auth login`, or `GH_TOKEN` in `.env`), so it cannot work yet.")
+    if (coding && !ref)
+      return this.reply(msg, "Which repository should I work in? Add `owner/repo` or a GitHub link to your message, or set this channel's default with `@nucbot repo owner/repo`.")
+    const directory = coding ? await repos.workspace(ref!, key.replace(":", "-")) : ref ? await repos.checkout(ref) : await repos.scratch()
     const repo = ref ? repoKey(ref) : undefined
-    const client = engine.clientFor(directory)
+    const client = runner.clientFor(directory)
 
     let thread = store.thread(key)
     if (!thread || thread.directory !== directory) {
@@ -214,14 +388,305 @@ export class SlackBot {
       if (!created.data) throw new Error("Could not create a session")
       thread = { sessionID: created.data.id, repo, directory, updatedAt: Date.now() }
     }
-    store.setThread(key, { ...thread, updatedAt: Date.now() })
+    store.setThread(key, { ...thread, agent, updatedAt: Date.now() })
 
-    await this.runInThread(key, msg, client, thread.sessionID, repo)
+    await this.runInThread(key, msg, runner, client, thread.sessionID, agent, repo, command)
   }
 
-  private async runInThread(key: string, msg: Incoming, client: OpencodeClient, sessionID: string, repo?: string) {
+  private async scheduleCommand(msg: Incoming, args: string) {
+    const { store } = this.options
+    if (!args || /^(list|ls)$/i.test(args)) {
+      const here = store.schedules().filter((s) => s.channel === msg.channel)
+      if (!here.length) return this.reply(msg, "Nothing is scheduled here. Add one with `@nucbot schedule add hafta içi 09:00 /standup`.")
+      const lines = await Promise.all(here.map((s) => this.describeSchedule(s)))
+      return this.reply(msg, [`Scheduled here (times in ${TIMEZONE}):`, ...lines].join("\n"))
+    }
+
+    const remove = args.match(/^(?:rm|remove|delete|del|sil)\s+#?(\d+)$/i)
+    if (remove) {
+      const id = Number(remove[1])
+      const schedule = store.schedules().find((s) => s.id === id)
+      if (!schedule || (schedule.channel !== msg.channel && schedule.createdBy !== msg.user))
+        return this.reply(msg, `There is no schedule #${id} here.`)
+      this.jobs.get(id)?.stop()
+      this.jobs.delete(id)
+      store.removeSchedule(id)
+      return this.reply(msg, `Removed schedule #${id}.`)
+    }
+
+    const add = args.match(/^add\s+([\s\S]+)$/i)
+    if (!add)
+      return this.reply(
+        msg,
+        "Use `schedule add <when> <message>`, `schedule` to list, or `schedule rm <id>`. Example: `@nucbot schedule add hafta içi 09:00 /standup → @ayse`.",
+      )
+
+    const arrow = /\s*(?:→|->|-&gt;)\s*/
+    const [body, ...afterArrow] = add[1]!.split(arrow)
+    const rawTargets = (msg.raw ?? "").split(arrow).slice(1).join(" ")
+    const targets = [...new Set([...rawTargets.matchAll(/<@([A-Z0-9]+)(?:\|[^>]*)?>/g)].map((m) => m[1]!))]
+    if (afterArrow.length && !targets.length) return this.reply(msg, "After `→`, mention the people to send it to, e.g. `→ @ayse @mehmet`.")
+
+    const created = await this.createSchedule({ channel: msg.channel, team: msg.team, when: body!, targets, createdBy: msg.user })
+    if ("error" in created) return this.reply(msg, created.error)
+    return this.reply(msg, `Scheduled:\n${await this.describeSchedule(created)}`)
+  }
+
+  async createSchedule(input: {
+    channel: string
+    team?: string
+    when: string
+    text?: string
+    targets: string[]
+    createdBy: string
+  }): Promise<Schedule | { error: string }> {
+    const { store } = this.options
+    const when = parseWhen(input.text === undefined ? input.when : `${input.when} ${input.text}`)
+    if ("error" in when) return when
+    const parsed = await this.interpret(when.rest)
+    if ("error" in parsed) return parsed
+    const agent = parsed.command?.agent ?? parsed.picked ?? store.channelAgent(input.channel) ?? this.options.agent
+    if (agent === CODER) return { error: "The coder cannot be scheduled: it changes code and opens pull requests, which needs someone to ask for it." }
+    const refused = input.createdBy === "admin" ? undefined : this.refusal(input.createdBy, agent)
+    if (refused) return { error: refused }
+    const { ref, note } = await this.resolveRepo({ channel: input.channel, threadTs: "", user: input.createdBy, text: parsed.text })
+    if (note) return { error: note }
+    const schedule = store.addSchedule({
+      channel: input.channel,
+      team: input.team,
+      cron: when.cron,
+      label: when.label,
+      text: when.rest,
+      agent,
+      repo: ref ? repoKey(ref) : undefined,
+      targets: input.targets,
+      createdBy: input.createdBy,
+      createdAt: Date.now(),
+    })
+    this.register(schedule)
+    return schedule
+  }
+
+  setSchedulePaused(id: number, paused: boolean): boolean {
+    if (!this.options.store.schedules().some((s) => s.id === id)) return false
+    this.options.store.updateSchedule(id, { paused })
+    return true
+  }
+
+  deleteSchedule(id: number): boolean {
+    if (!this.options.store.schedules().some((s) => s.id === id)) return false
+    this.jobs.get(id)?.stop()
+    this.jobs.delete(id)
+    this.options.store.removeSchedule(id)
+    return true
+  }
+
+  async runScheduleNow(id: number): Promise<boolean> {
+    if (!this.options.store.schedules().some((s) => s.id === id)) return false
+    await this.fire(id, true)
+    return true
+  }
+
+  async scheduleViews(): Promise<ScheduleView[]> {
+    return Promise.all(
+      this.options.store.schedules().map(async (s) => ({
+        ...s,
+        nextRunAt: s.paused ? undefined : nextRun(s.cron)?.getTime(),
+        channelName: await this.channelName(s.channel),
+        targetNames: await Promise.all(s.targets.map((u) => this.userName(u))),
+        createdByName: s.createdBy === "admin" ? "admin" : await this.userName(s.createdBy),
+      })),
+    )
+  }
+
+  watchChannels(fn: (channel: string, message: SlackMessage) => void) {
+    this.channelWatcher = fn
+  }
+
+  async postMessage(channel: string, threadTs: string | undefined, text: string): Promise<string | undefined> {
+    const posted = await this.client.chat.postMessage({ channel, text, unfurl_links: false, ...(threadTs ? { thread_ts: threadTs } : {}) })
+    return posted.ts
+  }
+
+  async customEmoji(fresh = false): Promise<Record<string, string> | undefined> {
+    const cached = this.emojiCache
+    if (cached && Date.now() - cached.at < (fresh ? 15_000 : 5 * 60_000)) return cached.list
+    const res = await this.client.emoji.list({}).catch(() => undefined)
+    const list = res?.ok ? ((res.emoji ?? {}) as Record<string, string>) : undefined
+    this.emojiCache = { at: Date.now(), list }
+    return list
+  }
+
+  async runHookAgent(channel: string, threadTs: string | undefined, agent: string, text: string, title: string) {
+    let ts = threadTs
+    if (!ts) ts = (await this.client.chat.postMessage({ channel, text: `🪝 ${title}` })).ts
+    if (!ts) throw new Error("Could not post to the channel")
+    const key = `${channel}:${ts}`
+    const msg: Incoming = { channel, threadTs: ts, user: "hook", text }
+    this.submit(key, msg, async () => {
+      const { ref } = await this.resolveRepo(msg)
+      await this.launch(key, msg, agent, ref)
+    })
+  }
+
+  async channelHistory(channel: string, oldest: number): Promise<SlackMessage[]> {
+    const out: SlackMessage[] = []
+    let cursor: string | undefined
+    for (let page = 0; page < 5; page++) {
+      const res = await this.client.conversations.history({ channel, oldest: String(oldest / 1000), limit: 200, cursor })
+      out.push(...((res.messages ?? []) as SlackMessage[]))
+      cursor = res.response_metadata?.next_cursor || undefined
+      if (!cursor) break
+    }
+    return out
+  }
+
+  async memberChannels(): Promise<{ id: string; name: string }[]> {
+    const out: { id: string; name: string }[] = []
+    let cursor: string | undefined
+    do {
+      const res = await this.client.users.conversations({ types: "public_channel,private_channel", exclude_archived: true, limit: 200, cursor }).catch(() => undefined)
+      if (!res) break
+      for (const c of res.channels ?? []) if (c.id) out.push({ id: c.id, name: `#${c.name ?? c.id}` })
+      cursor = res.response_metadata?.next_cursor || undefined
+    } while (cursor)
+    return out.sort((a, b) => a.name.localeCompare(b.name))
+  }
+
+  runningRuns(): RunningInfo[] {
+    return [...this.running.values()].map((r) => ({ ...r.info }))
+  }
+
+  async stopRun(key: string): Promise<boolean> {
+    const run = this.running.get(key)
+    if (!run) return false
+    await run.client.session.abort({ sessionID: run.sessionID }).catch(() => {})
+    return true
+  }
+
+  threadUrl(channel: string, threadTs: string): string | undefined {
+    if (!this.workspaceUrl) return undefined
+    return `${this.workspaceUrl}archives/${channel}/p${threadTs.replace(".", "")}`
+  }
+
+  async channelName(channel: string): Promise<string> {
+    const cached = this.channelNames.get(channel)
+    if (cached) return cached
+    const info = await this.client.conversations.info({ channel }).catch(() => undefined)
+    const c = info?.channel as { name?: string; is_im?: boolean; user?: string } | undefined
+    const name = c?.is_im && c.user ? `DM ${await this.userName(c.user)}` : c?.name ? `#${c.name}` : channel
+    if (info) this.channelNames.set(channel, name)
+    return name
+  }
+
+  async channels(): Promise<{ id: string; name: string }[]> {
+    return Promise.all(this.options.store.knownChannels().map(async (id) => ({ id, name: await this.channelName(id) })))
+  }
+
+  async people(): Promise<SlackPerson[]> {
+    const members: NonNullable<Awaited<ReturnType<WebClient["users"]["list"]>>["members"]> = []
+    let cursor: string | undefined
+    do {
+      const res = await this.client.users.list({ limit: 500, cursor }).catch(() => undefined)
+      if (!res) break
+      members.push(...(res.members ?? []))
+      cursor = res.response_metadata?.next_cursor || undefined
+    } while (cursor)
+    return members
+      .filter((u) => !u.deleted && !u.is_bot && u.id !== "USLACKBOT")
+      .map((u) => ({
+        id: u.id!,
+        name: `@${u.profile?.display_name || u.real_name || u.name}`,
+        realName: u.profile?.real_name || u.real_name || "",
+        ...(u.profile?.email ? { email: u.profile.email } : {}),
+      }))
+      .sort((a, b) => a.name.localeCompare(b.name))
+  }
+
+  private async describeSchedule(s: Schedule): Promise<string> {
+    const next = nextRun(s.cron)
+    const to = s.targets.length ? ` → ${(await Promise.all(s.targets.map((u) => this.userName(u)))).join(", ")}` : ""
+    const cron = s.label === s.cron ? "" : ` (\`${s.cron}\`)`
+    const repo = s.repo ? ` · \`${s.repo}\`` : ""
+    const by = s.createdBy === "admin" ? "admin" : await this.userName(s.createdBy)
+    const paused = s.paused ? " · _paused_" : ""
+    return `• *#${s.id}* ${s.label}${cron} · ${agentName(s.agent)}${repo} · \`${s.text.replace(/`/g, "'")}\`${to} · by ${by}${paused || (next ? ` · next ${formatTime(next)}` : "")}`
+  }
+
+  private async userName(user: string): Promise<string> {
+    const cached = this.names.get(user)
+    if (cached) return cached
+    const info = await this.client.users.info({ user }).catch(() => undefined)
+    const name = `@${info?.user?.profile?.display_name || info?.user?.real_name || info?.user?.name || user}`
+    this.names.set(user, name)
+    return name
+  }
+
+  private register(schedule: Schedule) {
+    this.jobs.get(schedule.id)?.stop()
+    this.jobs.set(
+      schedule.id,
+      new Cron(schedule.cron, { timezone: TIMEZONE, protect: true }, () => {
+        this.fire(schedule.id).catch((err: unknown) =>
+          console.warn(`Schedule #${schedule.id} failed: ${err instanceof Error ? err.message : String(err)}`),
+        )
+      }),
+    )
+  }
+
+  private async fire(id: number, force = false) {
+    const { store } = this.options
+    const schedule = store.schedules().find((s) => s.id === id)
+    if (!schedule || (schedule.paused && !force)) return
+    store.markScheduleRun(id, Date.now())
+    const destinations: { channel: string; user: string }[] = []
+    if (!schedule.targets.length) destinations.push({ channel: schedule.channel, user: schedule.createdBy })
+    for (const user of schedule.targets) {
+      const opened = await this.client.conversations.open({ users: user }).catch(() => undefined)
+      if (opened?.channel?.id) destinations.push({ channel: opened.channel.id, user })
+    }
+    for (const destination of destinations) {
+      const posted = await this.client.chat.postMessage({
+        channel: destination.channel,
+        text: `⏰ Scheduled #${schedule.id} (${schedule.label}): \`${schedule.text.replace(/`/g, "'")}\``,
+      })
+      if (!posted.ts) continue
+      const key = `${destination.channel}:${posted.ts}`
+      const msg: Incoming = {
+        channel: destination.channel,
+        threadTs: posted.ts,
+        user: destination.user,
+        team: schedule.team,
+        text: schedule.text,
+        scheduleId: schedule.id,
+      }
+      this.submit(key, msg, async () => {
+        const parsed = await this.interpret(schedule.text)
+        if ("error" in parsed) return this.reply(msg, parsed.error)
+        const ref = schedule.repo ? parseRepo(schedule.repo) : undefined
+        await this.launch(key, { ...msg, text: parsed.text }, schedule.agent, ref, parsed.command)
+      })
+    }
+  }
+
+  private async commands(): Promise<Command[]> {
+    const res = await this.options.engine.client.command.list().catch(() => undefined)
+    const all = (res?.data ?? []) as Command[]
+    return all.filter((c) => c.source === "command" && c.name !== "init" && (!c.agent || Object.values(SLACK_AGENTS).includes(c.agent)))
+  }
+
+  private async runInThread(
+    key: string,
+    msg: Incoming,
+    engine: Engine,
+    client: OpencodeClient,
+    sessionID: string,
+    agent: string,
+    repo?: string,
+    command?: { name: string; arguments: string },
+  ) {
     const slack = this.client
-    const where = repo ? ` · \`${repo}\`` : ""
+    const where = ` · ${agentName(agent)}` + (repo ? ` · \`${repo}\`` : "")
     const status = await slack.chat.postMessage({
       channel: msg.channel,
       thread_ts: msg.threadTs,
@@ -266,13 +731,39 @@ export class SlackBot {
       })
     }
 
-    this.running.set(key, { client, sessionID })
+    const info: RunningInfo = {
+      key,
+      scheduleId: msg.scheduleId,
+      channel: msg.channel,
+      threadTs: msg.threadTs,
+      user: msg.user,
+      agent,
+      repo,
+      text: command ? `/${command.name} ${command.arguments}`.trim() : msg.text,
+      startedAt: Date.now(),
+      current: "",
+      steps: 0,
+    }
+    const previous = command ? this.options.history?.lastCommand(command.name, msg.channel) : undefined
+    info.runId = this.options.history?.start({
+      scheduleId: msg.scheduleId,
+      channel: msg.channel,
+      threadTs: msg.threadTs,
+      user: msg.user,
+      agent,
+      repo,
+      command: command?.name,
+      text: info.text,
+    })
+    this.running.set(key, { client, sessionID, info })
+    const teamContext = this.options.team && /^[UW][A-Z0-9]+$/.test(msg.user) ? this.options.team.context(msg.user, await this.userName(msg.user)) : undefined
+    const context = [teamContext, command ? commandContext(command.name, previous) : undefined].filter(Boolean).join("\n\n") || undefined
     let result: TurnResult
     try {
       result = await runTurn(
-        this.options.engine,
+        engine,
         client,
-        { sessionID, text: msg.text, agent: this.options.agent, model: this.options.model },
+        { sessionID, text: msg.text, agent, context, ...(command ? { command } : {}) },
         {
           onText: append,
           onTool: (step) => {
@@ -281,14 +772,30 @@ export class SlackBot {
               done.push(stepLabel(step))
               current = ""
             } else if (step.status === "error") current = `${stepLabel(step)} (failed)`
+            info.current = current
+            info.steps = done.length
             scheduleStatus()
           },
         },
       )
+    } catch (err) {
+      if (info.runId) this.options.history?.finish(info.runId, { status: "error", error: err instanceof Error ? err.message : String(err), inputTokens: 0, outputTokens: 0, cost: 0, seconds: Math.round((Date.now() - info.startedAt) / 1000), steps: done.length })
+      throw err
     } finally {
       this.running.delete(key)
       clearTimeout(statusTimer)
     }
+    if (info.runId)
+      this.options.history?.finish(info.runId, {
+        status: result.error ? "error" : result.aborted ? "stopped" : "done",
+        error: result.error,
+        model: result.modelID,
+        inputTokens: result.tokens.input,
+        outputTokens: result.tokens.output,
+        cost: result.cost,
+        seconds: result.seconds,
+        steps: done.length,
+      })
 
     await streamChain
     const summary = summarize(result, done.length)

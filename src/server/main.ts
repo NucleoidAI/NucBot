@@ -1,11 +1,20 @@
 import { existsSync, readFileSync } from "node:fs"
+import { mkdir } from "node:fs/promises"
 import os from "node:os"
 import path from "node:path"
-import { Engine, ROOT } from "../engine.ts"
-import { GitHubApp } from "../github/app.ts"
-import { SlackBot } from "../slack/bot.ts"
+import { CONFIG_DIR, Engine, PROVIDER_KEYS, ROOT } from "../engine.ts"
+import { GitHubAccount } from "../github/account.ts"
+import { startGranola } from "../granola/mcp.ts"
+import { SLACK_AGENTS, SlackBot } from "../slack/bot.ts"
+import { startAdmin, type ApplyResult } from "./admin.ts"
+import { coderEnv } from "./coder.ts"
+import { DefinitionStore } from "./definitions.ts"
+import { History } from "./history.ts"
+import { linearTools } from "./linear.ts"
 import { RepoCache } from "./repos.ts"
 import { Store } from "./store.ts"
+import { linearUsers, Team } from "./team.ts"
+import { Hooks } from "../hooks/service.ts"
 
 function loadDotenv(file: string) {
   if (!existsSync(file)) return
@@ -38,65 +47,156 @@ function agentEnv(): NodeJS.ProcessEnv {
     PATH: process.env.PATH,
     HOME: process.env.NUCBOT_AGENT_HOME ?? process.env.HOME ?? os.homedir(),
     LANG: process.env.LANG ?? "C.UTF-8",
-    OPENROUTER_API_KEY: required("OPENROUTER_API_KEY"),
     OPENCODE_DISABLE_PROJECT_CONFIG: "1",
     OPENCODE_DISABLE_CLAUDE_CODE: "1",
     OPENCODE_DISABLE_EXTERNAL_SKILLS: "1",
     OPENCODE_DISABLE_AUTOUPDATE: "1",
   }
-  for (const key of ["OPENROUTER_BASE_URL", "TZ", "TMPDIR"]) if (process.env[key]) env[key] = process.env[key]
+  for (const key of [...PROVIDER_KEYS, "OPENROUTER_BASE_URL", "TZ", "TMPDIR"]) if (process.env[key]) env[key] = process.env[key]
+  if (!PROVIDER_KEYS.some((key) => env[key])) throw new Error(`Set ${PROVIDER_KEYS.join(" or ")} in .env`)
   return env
 }
+
+const WORK_MAX_AGE_MS = 14 * 24 * 60 * 60 * 1000
+const WORK_PRUNE_INTERVAL_MS = 6 * 60 * 60 * 1000
 
 async function main() {
   loadDotenv(path.join(ROOT, ".env"))
   const botToken = required("SLACK_BOT_TOKEN")
   const appToken = required("SLACK_APP_TOKEN")
   const env = agentEnv()
-  const model = parseModel(process.env.NUCBOT_MODEL)
+  parseModel(process.env.NUCBOT_MODEL)
   const dataDir = process.env.NUCBOT_DATA_DIR ?? path.join(os.homedir(), ".nucbot-server")
   const workspaces = path.join(dataDir, "workspaces")
+  const work = path.join(dataDir, "work")
+  const uid = optionalNumber("NUCBOT_AGENT_UID")
+  const gid = optionalNumber("NUCBOT_AGENT_GID")
 
-  const github = new GitHubApp()
-  if (!github.configured) console.warn("GITHUB_APP_ID / GITHUB_APP_PRIVATE_KEY not set: only public repositories can be read")
+  const github = new GitHubAccount()
+  try {
+    const login = await github.login()
+    if (login) console.log(`GitHub account: ${login}`)
+    else console.warn("Not logged in to GitHub (gh auth login, or GH_TOKEN in .env): only public repositories can be read")
+  } catch (err) {
+    console.warn(`Could not check the GitHub account: ${err instanceof Error ? err.message : err}`)
+  }
   if (github.owners.length) console.log(`Repositories limited to: ${github.owners.join(", ")}`)
   else console.warn("NUCBOT_GITHUB_OWNERS not set: any repository NucBot can reach may be used")
-  if (github.configured && github.owners.length) {
-    const stray = await github.installations().then(
-      (list) => list.filter((i) => !github.allows(i.account)),
-      (err: unknown) => {
-        console.warn(`Could not list GitHub App installations: ${err instanceof Error ? err.message : err}`)
-        return []
-      },
-    )
-    for (const i of stray) console.warn(`GitHub App is installed on ${i.account} (installation ${i.id}), which is not in NUCBOT_GITHUB_OWNERS; it is ignored`)
-  }
 
-  const repos = new RepoCache(workspaces, github)
+  const repos = new RepoCache(workspaces, github, work, uid !== undefined && gid !== undefined ? { uid, gid } : undefined)
   await repos.scratch()
+  await mkdir(work, { recursive: true })
 
-  const engine = new Engine(workspaces, {
-    env,
-    uid: optionalNumber("NUCBOT_AGENT_UID"),
-    gid: optionalNumber("NUCBOT_AGENT_GID"),
-  })
+  const definitions = new DefinitionStore(CONFIG_DIR, path.join(dataDir, "engine"), SLACK_AGENTS)
+  definitions.build()
+
+  const granola = startGranola()
+  if (granola)
+    await granola.tools
+      .currentScope()
+      .then((scope) => console.log(`Granola: agents may read meetings in ${scope.folders.map((f) => f.name).join(", ")}`))
+      .catch((err: unknown) => console.warn(`Granola: ${err instanceof Error ? err.message : err}`))
+  const mcp = granola ? { url: granola.url, token: granola.token } : undefined
+
+  const engine = new Engine(workspaces, { env, uid, gid, configDir: definitions.liveDir, granola: mcp })
   await engine.start()
+
+  let coderEngine: Engine | undefined
+  const forCoder = await coderEnv(env, github)
+  if (forCoder) {
+    coderEngine = new Engine(work, { env: forCoder, uid, gid, configDir: definitions.liveDir, granola: mcp })
+    await coderEngine.start()
+    console.log(`Coder can push and open pull requests as ${forCoder.GIT_AUTHOR_NAME ?? "the GitHub account"} · work copies at ${work}`)
+  } else console.warn("No GitHub login: the coder cannot push or open pull requests")
+
+  const prune = () =>
+    repos
+      .pruneWork(WORK_MAX_AGE_MS)
+      .then((n) => n && console.log(`Removed ${n} work copies unused for 14 days`))
+      .catch((err: unknown) => console.warn(`Could not prune work copies: ${err instanceof Error ? err.message : err}`))
+  void prune()
+  const pruneTimer = setInterval(prune, WORK_PRUNE_INTERVAL_MS)
+
+  const history = new History(path.join(dataDir, "history.db"))
+  const team = new Team(path.join(dataDir, "team.json"))
 
   const bot = new SlackBot({
     botToken,
     appToken,
     engine,
+    coderEngine,
     repos,
     store: new Store(path.join(dataDir, "state.json")),
-    agent: process.env.NUCBOT_SLACK_AGENT ?? "nucbot-readonly",
-    model,
+    history,
+    team,
+    agent: process.env.NUCBOT_SLACK_AGENT ?? "nucbot-manager",
   })
   await bot.start()
+
+  const hookAgents = [SLACK_AGENTS.manager!, SLACK_AGENTS.docs!]
+  const hooks = new Hooks({ file: path.join(dataDir, "hooks.json"), bot, github, team, agents: hookAgents })
+  bot.watchChannels((channel, message) => hooks.observe(channel, message))
+  hooks.start()
+
+  let pendingApply = false
+  let applyTimer: ReturnType<typeof setInterval> | undefined
+  const reloadEngines = () => Promise.all([engine.reload(), coderEngine?.reload()])
+  const apply = async (): Promise<ApplyResult> => {
+    if (!bot.runningRuns().length) {
+      await reloadEngines()
+      pendingApply = false
+      return "now"
+    }
+    pendingApply = true
+    applyTimer ??= setInterval(() => {
+      if (bot.runningRuns().length) return
+      clearInterval(applyTimer)
+      applyTimer = undefined
+      reloadEngines()
+        .then(() => {
+          pendingApply = false
+          console.log("Applied the agent changes made in the admin UI")
+        })
+        .catch((err: unknown) => console.warn(`Could not apply agent changes: ${err instanceof Error ? err.message : err}`))
+    }, 2000)
+    return "queued"
+  }
+
+  const adminToken = process.env.NUCBOT_ADMIN_TOKEN
+  let admin: ReturnType<typeof startAdmin> | undefined
+  if (adminToken && adminToken.length >= 24) {
+    admin = startAdmin({
+      bot,
+      history,
+      definitions,
+      apply,
+      pendingApply: () => pendingApply,
+      linearTools: () => linearTools(),
+      granola: granola !== undefined,
+      models: () => engine.models(),
+      team,
+      linearUsers: () => linearUsers(),
+      hooks,
+      hookAgents,
+      token: adminToken,
+      host: process.env.NUCBOT_ADMIN_HOST || "127.0.0.1",
+      port: Number(process.env.NUCBOT_ADMIN_PORT || 8787),
+    })
+    console.log(`Admin UI at ${admin.url}`)
+  } else if (adminToken) console.warn("NUCBOT_ADMIN_TOKEN is shorter than 24 characters: admin UI not started")
+  else console.log("NUCBOT_ADMIN_TOKEN not set: admin UI not started")
   console.log(`NucBot connected to Slack · workspaces at ${workspaces}`)
 
   const shutdown = async () => {
+    clearInterval(pruneTimer)
+    clearInterval(applyTimer)
+    admin?.stop()
+    hooks.stop()
     await bot.stop().catch(() => {})
     engine.stop()
+    coderEngine?.stop()
+    history.close()
+    granola?.stop()
     process.exit(0)
   }
   process.on("SIGTERM", shutdown)

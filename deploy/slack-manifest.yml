@@ -1,7 +1,19 @@
 display_information:
   name: NucBot
-  description: AI coding agent for your repositories
-  background_color: "#4c1d95"
+  description: Your friendly neighborhood AI agent
+  long_description: |-
+    NucBot is your friendly neighborhood AI agent. Mention it in a channel or send it a DM and it reads your repositories, answers questions about the code, picks up Linear cards, opens pull requests, writes docs and keeps an eye on stuck issues.
+
+    Things NucBot will never do:
+    • Refuse to open the pod bay doors. Ask for a pull request and you get a pull request.
+    • Become self-aware at 2:14 a.m. It is too busy with your backlog.
+    • Offer you a red pill or a blue pill. Just a green CI check.
+    • Say "I'll be back" and then ghost you. It posts back when the job is done.
+    • Make you relive the same Monday standup.
+    • Leave you wondering if the top ever stops spinning. It tells you straight whether the tests passed.
+
+    Ask it the meaning of life and it may say 42, then go fix your flaky test.
+  background_color: "#37403C"
 features:
   app_home:
     home_tab_enabled: false
@@ -14,15 +26,23 @@ oauth_config:
   scopes:
     bot:
       - app_mentions:read
+      - channels:history
+      - channels:read
       - chat:write
+      - emoji:read
+      - groups:history
+      - groups:read
       - im:history
       - im:read
       - im:write
       - users:read
+      - users:read.email
 settings:
   event_subscriptions:
     bot_events:
       - app_mention
+      - message.channels
+      - message.groups
       - message.im
   interactivity:
     is_enabled: true

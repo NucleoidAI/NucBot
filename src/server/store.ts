@@ -6,24 +6,50 @@ export type ThreadState = {
   sessionID: string
   repo?: string
   directory: string
+  agent?: string
   updatedAt: number
+}
+
+export type Schedule = {
+  id: number
+  channel: string
+  team?: string
+  cron: string
+  label: string
+  text: string
+  agent: string
+  repo?: string
+  targets: string[]
+  createdBy: string
+  createdAt: number
+  lastRunAt?: number
+  paused?: boolean
 }
 
 type State = {
   threads: Record<string, ThreadState>
   channels: Record<string, string>
+  channelAgents: Record<string, string>
+  schedules: Schedule[]
+  nextScheduleId: number
 }
 
 const MAX_THREADS = 5000
 
 export class Store {
-  private state: State = { threads: {}, channels: {} }
+  private state: State = { threads: {}, channels: {}, channelAgents: {}, schedules: [], nextScheduleId: 1 }
   private writing: Promise<void> = Promise.resolve()
 
   constructor(private readonly file: string) {
     if (existsSync(file)) {
       const parsed = JSON.parse(readFileSync(file, "utf8")) as Partial<State>
-      this.state = { threads: parsed.threads ?? {}, channels: parsed.channels ?? {} }
+      this.state = {
+        threads: parsed.threads ?? {},
+        channels: parsed.channels ?? {},
+        channelAgents: parsed.channelAgents ?? {},
+        schedules: parsed.schedules ?? [],
+        nextScheduleId: parsed.nextScheduleId ?? 1,
+      }
     }
   }
 
@@ -50,6 +76,55 @@ export class Store {
   setChannelRepo(channel: string, repo: string | undefined) {
     if (repo) this.state.channels[channel] = repo
     else delete this.state.channels[channel]
+    this.save()
+  }
+
+  channelAgent(channel: string): string | undefined {
+    return this.state.channelAgents[channel]
+  }
+
+  setChannelAgent(channel: string, agent: string | undefined) {
+    if (agent) this.state.channelAgents[channel] = agent
+    else delete this.state.channelAgents[channel]
+    this.save()
+  }
+
+  schedules(): Schedule[] {
+    return [...this.state.schedules]
+  }
+
+  addSchedule(value: Omit<Schedule, "id">): Schedule {
+    const schedule = { ...value, id: this.state.nextScheduleId++ }
+    this.state.schedules.push(schedule)
+    this.save()
+    return schedule
+  }
+
+  updateSchedule(id: number, patch: Partial<Pick<Schedule, "paused" | "lastRunAt">>) {
+    const schedule = this.state.schedules.find((s) => s.id === id)
+    if (!schedule) return
+    Object.assign(schedule, patch)
+    this.save()
+  }
+
+  knownChannels(): string[] {
+    const ids = new Set<string>()
+    for (const key of Object.keys(this.state.threads)) ids.add(key.split(":")[0]!)
+    for (const id of Object.keys(this.state.channels)) ids.add(id)
+    for (const id of Object.keys(this.state.channelAgents)) ids.add(id)
+    for (const s of this.state.schedules) ids.add(s.channel)
+    return [...ids]
+  }
+
+  removeSchedule(id: number) {
+    this.state.schedules = this.state.schedules.filter((s) => s.id !== id)
+    this.save()
+  }
+
+  markScheduleRun(id: number, at: number) {
+    const schedule = this.state.schedules.find((s) => s.id === id)
+    if (!schedule) return
+    schedule.lastRunAt = at
     this.save()
   }
 

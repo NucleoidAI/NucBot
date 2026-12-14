@@ -12,7 +12,51 @@ type Listener = (event: EngineEvent) => void
 export const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..")
 export const CONFIG_DIR = path.join(ROOT, "engine")
 const CONFIG = readFileSync(path.join(CONFIG_DIR, "config.json"), "utf8")
-export const DEFAULT_MODEL: string | undefined = JSON.parse(CONFIG).model
+
+export const PROVIDERS = [
+  { id: "opencode-go", key: "OPENCODE_API_KEY", model: "opencode-go/kimi-k3.1-pro", small: "opencode-go/deepseek-v4.1-flash" },
+  { id: "openrouter", key: "OPENROUTER_API_KEY", model: "openrouter/anthropic/claude-sonnet-5.5", small: "openrouter/anthropic/claude-sonnet-5.5" },
+]
+export const PROVIDER_KEYS = [...new Set(PROVIDERS.map((p) => p.key))]
+
+export function defaultModel(env: NodeJS.ProcessEnv = process.env): string {
+  return env.NUCBOT_MODEL || PROVIDERS.find((p) => env[p.key])?.model || PROVIDERS[0]!.model
+}
+
+export type ModelInfo = { id: string; provider: string; name: string; input?: number; output?: number; context?: number }
+
+const LINEAR_MCP_URL = "https://mcp.linear.app/mcp"
+
+export type RemoteMcp = { url: string; token: string }
+
+export function engineConfig(env: NodeJS.ProcessEnv = process.env, granola?: RemoteMcp): string {
+  const config = JSON.parse(CONFIG)
+  const model = defaultModel(env)
+  const providerID = model.slice(0, model.indexOf("/"))
+  const enabled = PROVIDERS.filter((p) => env[p.key]).map((p) => p.id)
+  config.model = model
+  config.small_model = env.NUCBOT_SMALL_MODEL || PROVIDERS.find((p) => p.id === providerID)?.small || model
+  config.enabled_providers = [...new Set([...enabled, providerID])]
+  const key = env.LINEAR_API_KEY
+  if (key)
+    config.mcp = {
+      ...config.mcp,
+      linear: {
+        type: "remote",
+        url: env.LINEAR_MCP_URL || LINEAR_MCP_URL,
+        oauth: false,
+        headers: { Authorization: `Bearer ${key}` },
+      },
+    }
+  if (granola) {
+    config.mcp = {
+      ...config.mcp,
+      granola: { type: "remote", url: granola.url, oauth: false, headers: { Authorization: `Bearer ${granola.token}` } },
+    }
+    config.permission = { ...config.permission, "granola_*": "deny" }
+  }
+  return JSON.stringify(config)
+}
 
 const REAL_BINARY_MIN_BYTES = 1024 * 1024
 
@@ -22,6 +66,8 @@ export type EngineOptions = {
   env?: NodeJS.ProcessEnv
   uid?: number
   gid?: number
+  configDir?: string
+  granola?: RemoteMcp
 }
 
 function isRealBinary(file: string): boolean {
@@ -90,7 +136,7 @@ export class Engine {
     if (!existsSync(bin)) throw new EngineNotFound(bin)
     const proc = spawn(bin, ["serve", "--hostname=127.0.0.1", "--port=0"], {
       cwd: this.directory,
-      env: { ...(this.options.env ?? process.env), OPENCODE_CONFIG_DIR: CONFIG_DIR, OPENCODE_CONFIG_CONTENT: CONFIG },
+      env: { ...(this.options.env ?? process.env), OPENCODE_CONFIG_DIR: this.options.configDir ?? CONFIG_DIR, OPENCODE_CONFIG_CONTENT: engineConfig(process.env, this.options.granola) },
       stdio: ["pipe", "pipe", "pipe"],
       ...(this.options.uid !== undefined ? { uid: this.options.uid } : {}),
       ...(this.options.gid !== undefined ? { gid: this.options.gid } : {}),
@@ -189,6 +235,23 @@ export class Engine {
   on(fn: Listener): () => void {
     this.listeners.add(fn)
     return () => this.listeners.delete(fn)
+  }
+
+  async models(): Promise<ModelInfo[]> {
+    const res = await this.client.config.providers()
+    const out: ModelInfo[] = []
+    for (const provider of res.data?.providers ?? []) {
+      for (const [id, m] of Object.entries(provider.models ?? {})) {
+        const model = m as { name?: string; cost?: { input?: number; output?: number }; limit?: { context?: number } }
+        out.push({ id: `${provider.id}/${id}`, provider: provider.id, name: model.name ?? id, input: model.cost?.input, output: model.cost?.output, context: model.limit?.context })
+      }
+    }
+    return out.sort((a, b) => a.id.localeCompare(b.id))
+  }
+
+  async reload() {
+    const res = await fetch(`${this.url}/global/dispose`, { method: "POST" })
+    if (!res.ok) throw new Error(`NucBot server did not reload (${res.status})`)
   }
 
   stop() {

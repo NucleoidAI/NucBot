@@ -76,6 +76,11 @@ export function printBody(lines: string[]) {
 }
 
 export function toolSummary(cwd: string, tool: string, input: Record<string, any>, title?: string): { name: string; arg: string } {
+  if (tool.startsWith("linear_")) {
+    const action = tool.slice("linear_".length).replace(/_/g, " ")
+    const subject = input.id ?? input.issueId ?? input.query ?? input.title ?? ""
+    return { name: "Linear", arg: truncate([action, String(subject)].filter(Boolean).join(" · "), columns() - 20) }
+  }
   const name = TOOL_NAMES[tool] ?? tool
   switch (tool) {
     case "read":
@@ -359,8 +364,8 @@ export class Turn {
 }
 
 export function explainError(message: string): string {
-  if (/Model not found|Provider not found/i.test(message) && !process.env.OPENROUTER_API_KEY) {
-    return "No model provider is configured. Set OPENROUTER_API_KEY and try again (get a key at https://openrouter.ai/keys)."
+  if (/Model not found|Provider not found/i.test(message) && !process.env.OPENCODE_API_KEY && !process.env.OPENROUTER_API_KEY) {
+    return "No model provider is configured. Set OPENCODE_API_KEY (OpenCode Go, https://opencode.ai/auth) or OPENROUTER_API_KEY and try again."
   }
   return message
 }

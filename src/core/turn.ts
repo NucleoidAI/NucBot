@@ -28,9 +28,11 @@ export type TurnHandlers = {
 export type TurnInput = {
   sessionID: string
   text: string
+  command?: { name: string; arguments: string }
   agent?: string
   model?: { providerID: string; modelID: string }
   timeoutMs?: number
+  context?: string
 }
 
 export type TurnResult = {
@@ -170,12 +172,30 @@ export async function runTurn(
   }, input.timeoutMs ?? DEFAULT_TIMEOUT_MS)
 
   try {
-    const res = await client.session.promptAsync({
-      sessionID: input.sessionID,
-      ...(input.agent ? { agent: input.agent } : {}),
-      ...(input.model ? { model: input.model } : {}),
-      parts: [{ type: "text", text: input.text }],
-    })
+    if (input.command && input.context) {
+      const note = await client.session.prompt({
+        sessionID: input.sessionID,
+        noReply: true,
+        ...(input.agent ? { agent: input.agent } : {}),
+        parts: [{ type: "text", text: input.context, synthetic: true }],
+      })
+      if (note.error) throw note.error
+    }
+    const res = input.command
+      ? await client.session.command({
+          sessionID: input.sessionID,
+          ...(input.agent ? { agent: input.agent } : {}),
+          ...(input.model ? { model: `${input.model.providerID}/${input.model.modelID}` } : {}),
+          command: input.command.name,
+          arguments: input.command.arguments,
+        })
+      : await client.session.promptAsync({
+          sessionID: input.sessionID,
+          ...(input.agent ? { agent: input.agent } : {}),
+          ...(input.model ? { model: input.model } : {}),
+          ...(input.context ? { system: input.context } : {}),
+          parts: [{ type: "text", text: input.text }],
+        })
     if (res.error) {
       error = errorMessage(res.error)
       finish()

@@ -1,3 +1,4 @@
+.claude
 # dependencies (bun install)
 node_modules
 
@@ -30,3 +31,6 @@ _.log
 # local sync state and config
 .nucbot
 /config.json
+
+# local admin demo server
+/src/admin/dev.ts

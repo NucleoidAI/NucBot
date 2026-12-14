@@ -5,7 +5,7 @@ import { parseArgs } from "node:util"
 import { App } from "./app.ts"
 import { releaseInput } from "./input.ts"
 import { printBanner } from "./banner.ts"
-import { DEFAULT_MODEL, Engine, EngineNotFound, ROOT } from "../engine.ts"
+import { defaultModel, Engine, EngineNotFound, ROOT } from "../engine.ts"
 import { brand, c, gradient, println, setSpinner, stopSpinner } from "./term.ts"
 
 const pkg = JSON.parse(readFileSync(path.join(ROOT, "package.json"), "utf8")) as { version: string }
@@ -28,7 +28,7 @@ ${c.bold("Usage")}
   nucbot sync [options]              GitHub → GitLab commit sync server (see below)
 
 ${c.bold("Options")}
-  -m, --model <provider/model>   model to use (default: $NUCBOT_MODEL or ${DEFAULT_MODEL ?? "engine/config.json"})
+  -m, --model <provider/model>   model to use (default: $NUCBOT_MODEL or ${defaultModel()})
   -c, --continue                 continue the last conversation in this directory
   -s, --session <id>             open a specific conversation
   -y, --yes                      run edits and commands without asking
@@ -38,8 +38,9 @@ ${c.bold("Options")}
   -v, --version                  show the version
 
 ${c.bold("Environment")}
+  OPENCODE_API_KEY               OpenCode Go key (the default provider)
   OPENROUTER_API_KEY             OpenRouter API key
-  NUCBOT_MODEL                   default model, e.g. ${DEFAULT_MODEL ?? "openrouter/anthropic/claude-sonnet-5.5"}
+  NUCBOT_MODEL                   default model, e.g. ${defaultModel()}
   NUCBOT_AGENT                   agent to use
   NUCBOT_SERVER_URL              connect to a running server instead of starting one
   NUCBOT_ENGINE_BIN              path to the agent server executable

@@ -28,11 +28,13 @@ bun install -g nucbot
 
 NucBot runs on [Bun](https://bun.com). The opencode agent server it uses is installed with it; nothing else to install.
 
-Set your OpenRouter API key in the environment or in a `.env` file in the NucBot folder:
+NucBot uses an [OpenCode Go](https://opencode.ai/docs/go/) subscription. Create an API key at https://opencode.ai/auth and set it in the environment or in a `.env` file in the NucBot folder:
 
 ```bash
-OPENROUTER_API_KEY=sk-or-...
+OPENCODE_API_KEY=...
 ```
+
+The default model is `opencode-go/kimi-k3.1-pro` (`opencode-go/deepseek-v4.1-flash` for titles). Choose another with `NUCBOT_MODEL` (and `NUCBOT_SMALL_MODEL`); `/models` lists what the subscription offers. An agent can have a model of its own, set with `model:` in its file in `engine/agent/` or on its page in the admin UI, which lists only the models the server's keys can reach; agents without one use the default. The same key also reaches the pay-as-you-go OpenCode Zen models, such as `NUCBOT_MODEL=opencode/claude-sonnet-5-5`, which are billed from the account's balance. With only `OPENROUTER_API_KEY` set, NucBot uses OpenRouter and `openrouter/anthropic/claude-sonnet-5.5` instead.
 
 ## Terminal
 
@@ -41,7 +43,7 @@ nucbot                                       # interactive session in this direc
 nucbot "run the tests and fix what fails"    # single task, exits when done
 git diff | nucbot "review this change"       # input from stdin
 nucbot -c                                    # continue the last conversation here
-nucbot -m openrouter/<model>                 # another OpenRouter model
+nucbot -m opencode-go/<model>                # another model
 nucbot -y                                    # run edits and commands without asking
 ```
 
@@ -69,40 +71,180 @@ Edits are shown as a diff and need approval (`y` yes, `a` always, `n` no; anythi
 
 Mention `@nucbot` in a channel or send it a direct message. It answers in a thread; keep writing in the thread to continue the same conversation.
 
-| Message                                  | What it does                                                               |
-| ---------------------------------------- | -------------------------------------------------------------------------- |
-| `@nucbot how does auth work in nuc/api?` | Answer about a repository named as `owner/repo` or a GitHub link           |
-| `@nucbot repo owner/repo`                | Set the channel's default repository (`repo -` clears it, `repo` shows it) |
-| `@nucbot stop`                           | Stop the work running in the thread                                        |
-| `@nucbot help`                           | Help                                                                       |
+In Slack NucBot works through three agents:
 
-For now Slack is read-only: NucBot reads, searches and explains code and git history, and does not change files or run builds. Branches and pull requests come next.
+| Agent     | File                             | What it does                                                          |
+| --------- | -------------------------------- | --------------------------------------------------------------------- |
+| `manager` | `engine/agent/nucbot-manager.md` | Linear: finds stuck cards and idle people, creates and updates issues |
+| `coder`   | `engine/agent/nucbot-coder.md`   | Changes code for a Linear card, pushes its branch, opens the PR       |
+| `docs`    | `engine/agent/nucbot-docs.md`    | Writes technical and product documents in Linear                      |
+
+| Message                                         | What it does                                                                                              |
+| ----------------------------------------------- | --------------------------------------------------------------------------------------------------------- |
+| `@nucbot <message>`                             | The channel's default agent answers; the thread stays with that agent                                     |
+| `@nucbot coder <message>`                       | Talk to one agent directly (`manager`, `coder`, `docs`); the thread stays with it                         |
+| `@nucbot agent coder`                           | Set the channel's default agent (`agent -` resets it, `agent` shows it); anyone can                       |
+| `@nucbot /stale`                                | Run a command from `engine/command/`; a command can pick its own agent                                    |
+| `@nucbot commands`                              | List the commands                                                                                         |
+| `@nucbot schedule add hafta içi 09:00 /standup` | Run a message on a schedule in this channel or DM; `→ @ayse @mehmet` sends it to each person's DM instead |
+| `@nucbot schedule`, `@nucbot schedule rm 3`     | List this channel's schedules, remove one                                                                 |
+| `@nucbot how does auth work in nuc/api?`        | Pick a repository by naming it as `owner/repo` or a GitHub link                                           |
+| `@nucbot repo owner/repo`                       | Set the channel's default repository (`repo -` clears it, `repo` shows it)                                |
+| `@nucbot stop`                                  | Stop the work running in the thread                                                                       |
+| `@nucbot help`                                  | Help                                                                                                      |
+
+Without a channel setting the default agent is `manager` (`NUCBOT_SLACK_AGENT` changes it). The `nucbot` agent is for the terminal only.
+
+Schedules run any message or command at set times: `hafta içi 09:00`, `her gün 18:30`, `pazartesi, perşembe 14:00`, `hafta sonu 10:00`, `her saat`, or a cron expression in quotes (`"0 9 * * 1-5"`), in `NUCBOT_TZ` (default `Europe/Istanbul`). When it runs, NucBot posts the message and answers in its thread, with the agent and repository resolved when the schedule was added. A schedule may run at most every 15 minutes, and the `coder` cannot be scheduled. Anyone can add schedules, and remove them in the channel they run in. Runs missed while the service is down are skipped.
+
+`coder` works in a copy of the repository of its own for each Slack thread (`$NUCBOT_DATA_DIR/work/owner/repo/<thread>`), so its changes never touch the shared clone that answers questions. A copy unused for 14 days is removed. In that copy it creates the card's branch, commits, pushes the branch and opens the pull request with `gh`, as NucBot's GitHub account.
+
+### Admin UI
+
+A web page for admins shows what is running now (and can stop it), the history of runs with their tokens and cost per day and per agent, the schedules of every channel (add, pause, run now, delete), the hooks that post to Slack when something happens on GitHub or Linear, and the team (who is who in Slack and Linear, and who may use which agent), and lets them edit each agent: its description, model, temperature, prompt, built-in tools, Linear tools, shell rules, skills and commands. It listens on `127.0.0.1:8787` only, so it is not reachable from outside the VM: open it through an SSH tunnel.
+
+```bash
+ssh -L 8787:127.0.0.1:8787 <vm>
+```
+
+Then open `http://localhost:8787` and sign in with `NUCBOT_ADMIN_TOKEN` from `.env`. Run history is kept in `$NUCBOT_DATA_DIR/history.db`, readable by the service only. Channel names need the `channels:read` and `groups:read` scopes, and Team suggestions by email need `users:read.email` (in `deploy/slack-manifest.yml`; reinstall the Slack app after adding them); without them the page shows channel IDs.
+
+To work on the page locally, run it with demo data, without Slack or opencode:
+
+```bash
+bun run admin:dev
+```
+
+It opens on `http://127.0.0.1:8787` (sign in with the token it prints) and reloads when the page or the server code changes. The Agents tab shows the real definitions in `engine/`; edits made there go to a folder in the system temp directory, never to `engine/`. Runs and schedules are made up and reset on restart.
+
+#### Editing agents
+
+Changes made in the admin UI are kept on the server, not in the repository: each edited agent or command is saved to `$NUCBOT_DATA_DIR/engine/overrides/` and laid over the files in `engine/`. The service builds the configuration the engines read in `$NUCBOT_DATA_DIR/engine/live/` from both, at start and after every save. A save takes effect at once when nothing is running; otherwise it waits until the runs in progress finish, and the page says so.
+
+An edited agent is marked "Edited on this server". "Compare with repository" shows what differs from the file in `engine/`, and "Use repository version" removes the change. When the file in the repository changes after an edit (after a `git pull`), the page warns and the server keeps using the edited copy until it is reverted. To keep a change for good, copy it from the comparison into `engine/` and commit it, then revert it on the server.
+
+#### Team
+
+The Team tab links each Slack person to their Linear user and sets who may use which agent.
+
+- **Slack and Linear**: NucBot suggests links by email (this needs the `users:read.email` scope), then by name; link them one by one or all at once. Each run tells the agent who is asking and which Linear user that is, so "assign it to me" works, and gives it the list of linked people so the manager can mention the right person in Slack.
+- **Who can use which agent**: each agent is open to everyone in the workspace or only to the people ticked. The check happens in Slack when a message arrives: someone who may not use an agent gets a reply that says so and names the agents they can use. Schedules added in the admin UI are not limited; schedules added in Slack need access to their agent.
+
+Both are kept in `$NUCBOT_DATA_DIR/team.json`, readable by the service only.
+
+#### Hooks
+
+A hook posts to Slack when something happens on GitHub or Linear, for example "when a pull request is opened, tell the issue's thread who opened it". The server checks GitHub and Linear every minute, so it needs no public address; a message arrives within about a minute.
+
+- **When**: on GitHub, a pull request is opened, merged or closed, a review is requested, it is approved or changes are asked for, or its checks fail or pass. On Linear, an issue is created, changes status, is assigned or gets a comment. Timed: a pull request has waited N hours for a review, or an issue has sat in a status for N days. Filters narrow them down by repository, Linear team or status.
+- **Where**: the issue's Slack thread, or a channel. An issue's thread is the thread under the message Linear's Slack integration posts about it (for example in `#dev` when it moves to In Progress); failing that, the last thread that mentioned it. NucBot learns these from the channels it is in, so invite it to the channel Linear posts in; when a hook needs a thread it has not seen, it looks back 30 days in the hook's fallback channel. A pull request finds its issue from its branch name (`gre-123-…`), title or description. With no thread, the hook posts in its fallback channel, or skips if it has none.
+- **What**: a fixed message with fields such as `{pr.link}`, `{issue.link}` or `{issue.assignee}` (shown as a Slack mention for people linked on the Team page), or a prompt for the manager or docs agent, which gets the details of the event and answers in the thread like a normal run.
+
+Messages can use Slack emoji, the workspace's own included: the editor previews them and refuses a name Slack does not know. Custom emoji need the `emoji:read` scope; without it the preview shows them as `:name:` and does not check them. Watching channels needs the `channels:history` and `groups:history` scopes and the `message.channels` and `message.groups` events (in `deploy/slack-manifest.yml`; reinstall the Slack app after adding them). Repositories are those of `NUCBOT_GITHUB_OWNERS`, or every account and organization NucBot's GitHub account belongs to. Hooks, the threads NucBot knows and the last 200 deliveries are kept in `$NUCBOT_DATA_DIR/hooks.json`, readable by the service only. The first check only takes note of where things stand, so turning NucBot on does not post about the past; after a restart it catches up on up to 6 hours.
+
+The admin UI can widen what an agent may do (for example let the coder run more shell commands), so give the admin token only to people trusted with that.
 
 ### Setup
 
 1. **Slack app**: create an app from `deploy/slack-manifest.yml` at https://api.slack.com/apps, install it to the workspace, then copy the bot token (`xoxb-…`) and create an app-level token with `connections:write` (`xapp-…`). The app uses Socket Mode, so the server needs no public URL.
-2. **GitHub App**: create a GitHub App with repository permissions _Contents: read_ and _Metadata: read_, no webhook for now. Make it **public** so it can be installed on other organizations and personal accounts; each owner installs it on the repositories NucBot may read. Download its private key.
-3. **Environment**: copy `.env.example` to `.env` and fill it in. Set `NUCBOT_GITHUB_OWNERS` to the organizations and accounts NucBot may work on, e.g. `NUCBOT_GITHUB_OWNERS=org-one,org-two,your-username`. Put the private key on one line with `\n` for line breaks:
+2. **GitHub account**: NucBot reads repositories as a GitHub account of its own (e.g. `nucbot`). Add that account to the repositories or organizations it may read, then log in to it on the VM with the GitHub CLI:
    ```bash
-   awk 'NF {sub(/\r/, ""); printf "%s\\n", $0}' nucbot.private-key.pem
+   gh auth login --insecure-storage
    ```
-4. **Run on the VM**:
-   ```bash
-   docker compose up -d --build
-   docker compose logs -f
-   ```
-   Without Docker: `bun run serve`.
+   The service runs as root and reads the token with `gh auth token`, from root's login or from the login of the user who runs `sudo deploy/install.sh`. A token kept in a desktop keyring cannot be read by the service, hence `--insecure-storage`. Instead of `gh`, a token can be put in `.env` as `GH_TOKEN`.
+3. **Environment**: copy `.env.example` to `.env` and fill it in. Set `NUCBOT_GITHUB_OWNERS` to the organizations and accounts NucBot may work on, e.g. `NUCBOT_GITHUB_OWNERS=org-one,org-two,your-username`.
+4. **Run on the VM**: clone the repository to a directory other users can enter (not a home directory that is closed to them), fill in `.env`, and install the service:
 
-Without GitHub App settings only public repositories can be read. With `NUCBOT_GITHUB_OWNERS` set, NucBot refuses repositories of any other owner, public ones included, and an installation of the App on any other account is ignored and reported in the log at startup.
+   ```bash
+   sudo git clone https://github.com/NucleoidAI/NucBot /opt/nucbot
+   cd /opt/nucbot
+   sudo cp .env.example .env            # fill it in
+   sudo deploy/install.sh
+   journalctl -u nucbot -f
+   ```
+
+   `deploy/install.sh` installs `git` and `ripgrep` if missing, runs `bun install`, creates the `nucbot-agent` user, makes `.env` readable only by its owner and root, and installs and starts the `nucbot` systemd service. It stops if the agent user can read `.env` or cannot reach `engine/` and the opencode binary. Bun must be installed (`curl -fsSL https://bun.sh/install | sudo BUN_INSTALL=/usr/local bash`), or pass its path as `BUN=/path/to/bun`.
+
+   To update: `git pull && sudo deploy/install.sh`. To restart after editing `.env`: `sudo systemctl restart nucbot`.
+
+Without a GitHub login only public repositories can be read. With `NUCBOT_GITHUB_OWNERS` set, NucBot refuses repositories of any other owner, public ones included, even if its GitHub account can reach them.
 
 ### How it is isolated
 
-- The service runs as root inside the container and holds the Slack tokens and the GitHub App key. The opencode agent server runs as a separate user (`agent`, uid 10001) with only `OPENROUTER_API_KEY` in its environment, so it cannot read the service's secrets.
-- Repositories are cloned by the service with short-lived, read-only installation tokens passed in git's environment; the token is never stored in the clone. Clones are owned by root, so the agent can read but not write them.
+- The service runs as root under systemd and holds the Slack tokens and the GitHub token, read from `.env` (mode `600`) and from `gh`. The opencode agent server runs as a separate user (`nucbot-agent`) with only the model provider's key (`OPENCODE_API_KEY` or `OPENROUTER_API_KEY`) in its environment, so it cannot read the service's secrets.
+- Repositories are cloned by the service with the GitHub account's token passed in git's environment; the token is never stored in the clone, and the agent user cannot read `gh`'s login (`deploy/install.sh` checks this). Clones are owned by root, so the agent can read but not write them.
 - Repository settings (`opencode.json`, `.opencode/`) and machine-wide skills are ignored, so a repository cannot change the agent's permissions.
-- The Slack agent (`engine/agent/nucbot-readonly.md`) cannot edit files, and may only run read-only `git`, `ls`, `rg`, `grep` and `wc` commands.
+- `coder` runs in a second agent server, as the same agent user, with the GitHub account's token in its environment (`GH_TOKEN`, used by `gh` and by git through `gh auth git-credential`). The other agents never get the token. Its rules let it push only branches named `gre-…` and use only `gh pr create/view/list/checks/diff/edit` and reading pull request comments; it cannot merge, approve, force-push or delete branches. A card's text could still try to talk it into misusing the token, so give NucBot's GitHub account access only to the repositories it should change, and protect their default branch (no direct pushes, approval required to merge). Without a GitHub login the coder does not start.
+- Slack uses the `manager`, `coder` and `docs` agents. Nobody approves steps in Slack, so each agent's file lists exactly what it may do, and any step it would ask for is rejected.
 
-Anyone in the Slack workspace can ask about any repository the GitHub App is installed on within the allowed owners. Users from other organizations in shared (Slack Connect) channels are ignored. Set a spending limit on the OpenRouter key.
+Anyone in the Slack workspace can ask about any repository NucBot's GitHub account can read within the allowed owners. Users from other organizations in shared (Slack Connect) channels are ignored. OpenCode Go has monthly, weekly and 5-hour usage limits; with OpenRouter or Zen, set a spending limit on the key or the workspace. The cost on the admin page is computed at each model's list price, so with Go it shows how much of the allowance a run used rather than what was charged.
+
+## Linear
+
+Set a Linear API key and NucBot connects to [Linear's MCP server](https://linear.app/docs/mcp) in the terminal and in Slack:
+
+```bash
+LINEAR_API_KEY=lin_api_...
+```
+
+Create the key under Linear _Settings → Security & access → Personal API keys_. NucBot acts in Linear as the key's owner, so a dedicated Linear user for NucBot keeps its changes apart from yours. A key with only the _Read_ permission, or `LINEAR_MCP_URL=https://mcp.linear.app/mcp/readonly`, limits it to reading.
+
+```bash
+nucbot "fix ENG-123"                         # reads the issue and its comments first
+nucbot "summarize what is left in this cycle for the Web team"
+@nucbot what does ENG-123 need in owner/repo?
+@nucbot open an issue in Web for the race in src/cache.ts and assign it to me
+```
+
+| Linear action                   | Terminal (`nucbot`) | `manager` | `coder`           | `docs`  |
+| ------------------------------- | ------------------- | --------- | ----------------- | ------- |
+| Read issues, comments, projects | allowed             | allowed   | allowed           | allowed |
+| Create or update issues         | asks for approval   | allowed   | denied            | denied  |
+| Comment                         | asks for approval   | allowed   | on its own card   | denied  |
+| Delete comments, share issues   | asks for approval   | allowed   | own comments only | denied  |
+| Create or update documents      | asks for approval   | denied    | denied            | allowed |
+| Anything else                   | asks for approval   | denied    | denied            | denied  |
+
+The rules live in the `linear_*` entries of each file in `engine/agent/`; each Slack agent lists the Linear tools it may use by name. Linear's tools cannot delete issues. The key is passed to the agent server in its configuration, so the agent can read it, as it can read the model provider's key.
+
+## Granola
+
+NucBot's Slack agents can read the team's meetings recorded in [Granola](https://www.granola.ai), but only those in the Granola folders you list. The terminal agent does not get Granola.
+
+NucBot connects to [Granola's MCP server](https://docs.granola.ai/help-center/sharing/integrations/mcp) as one Granola account, which works on every plan, Basic included. Sign that account in once on the server; NucBot keeps the session and renews it:
+
+```bash
+sudo NUCBOT_DATA_DIR=/var/lib/nucbot bun run granola:login     # prints a link and a code to confirm in any browser
+sudo NUCBOT_DATA_DIR=/var/lib/nucbot bun run granola:login status
+```
+
+Then list the folders in `.env` and restart the service:
+
+```bash
+GRANOLA_FOLDERS=Standups, Customer calls
+```
+
+- Use a Granola account made for NucBot and invite it to the workspace. It has no meetings of its own, so it sees only the workspace's Team Space notes; a person's account would also expose their personal notes to the folder filter.
+- `GRANOLA_FOLDERS` lists folder names or ids (`fol_...`), separated by commas. Subfolders are included. A name that matches no folder or more than one folder stops Granola until it is fixed; the server log says which. Without `GRANOLA_FOLDERS`, Granola stays off.
+- The agents get three read-only tools: `list_folders`, `search_meetings` (by topic, keywords, attendee, folder or date) and `get_meetings` (AI summary, attendees, date and link). Every search is limited to the listed folders, and a meeting outside them reads as not found, even by its id. Upcoming calendar meetings, private notes, attachments and Granola's background profile of people are left out.
+- The session is kept in `granola.json` in the data directory, readable only by the service. The service serves the tools on `127.0.0.1` with a token made at each start; the agent server only gets that token.
+- On the Basic plan Granola returns the last 30 days, has no transcripts, and reads about 10 meetings an hour. Business lifts these limits.
+
+```text
+@nucbot what did we decide about the import in today's standup?
+@nucbot open issues for the action items of the last customer call with Acme
+@nucbot /summarize
+@nucbot /summarize this month, only the Centaur project, in English
+```
+
+`/summarize` (manager) sums up what happened since the last `/summarize` in the same channel or DM, or the last 7 days the first time: issues done, in review, started, new and stuck in Linear, and the decisions and action items of the meetings in that period. Anything written after it changes the period, scope or format. The service tells the agent when the command last ran there, from the run history; this works for every command. Schedule it to get it every week: `@nucbot schedule add friday 17:00 /summarize`.
+
+| Granola action                | Terminal (`nucbot`) | `manager` | `coder` | `docs`  |
+| ----------------------------- | ------------------- | --------- | ------- | ------- |
+| List folders, search meetings | denied              | allowed   | denied  | allowed |
+| Read meeting summaries        | denied              | allowed   | denied  | allowed |
+
+The rules live in the `granola_*` entries of each file in `engine/agent/` and on the Granola panel of each agent in the admin UI. An agent with no `granola_*` entry is denied.
 
 ## Sync: GitHub → GitLab
 
@@ -122,29 +264,38 @@ Options and environment variables (`SYNC_GITHUB_URL`, `SYNC_GITLAB_URL`, `SYNC_W
 src/cli/      terminal interface (entry point src/cli/index.ts)
 src/slack/    Slack bot (Bolt, Socket Mode)
 src/server/   Slack service entry point, repository cache, thread state
-src/github/   GitHub App installation tokens
+src/github/   GitHub account token and repository lookup
+src/hooks/    hooks: GitHub and Linear watchers, issue threads, delivery to Slack
 src/core/     interface-independent turn runner
 src/sync/     GitHub → GitLab sync
 src/engine.ts starts the bundled opencode server and listens to its events
 engine/       opencode configuration: config.json, agents
-deploy/       Slack app manifest
+deploy/       Slack app manifest, VM install script
 ```
 
 ## Environment
 
-| Variable                                                                     | Description                                                                                 |
-| ---------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------- |
-| `OPENROUTER_API_KEY`                                                         | OpenRouter API key (required)                                                               |
-| `NUCBOT_MODEL`                                                               | Default model (`provider/model`); otherwise `engine/config.json`                            |
-| `NUCBOT_AGENT`                                                               | Terminal agent (default `nucbot`)                                                           |
-| `NUCBOT_SERVER_URL`                                                          | Terminal: connect to a running opencode server instead of starting one                      |
-| `NUCBOT_ENGINE_BIN`                                                          | Path to the opencode executable                                                             |
-| `SLACK_BOT_TOKEN`, `SLACK_APP_TOKEN`                                         | Slack bot and app-level tokens                                                              |
-| `GITHUB_APP_ID`, `GITHUB_APP_PRIVATE_KEY` (or `GITHUB_APP_PRIVATE_KEY_PATH`) | GitHub App credentials                                                                      |
-| `NUCBOT_GITHUB_OWNERS`                                                       | Comma-separated organizations and users whose repositories NucBot may use; empty allows any |
-| `NUCBOT_DATA_DIR`                                                            | Clones and thread state (container: `/data`)                                                |
-| `NUCBOT_SLACK_AGENT`                                                         | Slack agent (default `nucbot-readonly`)                                                     |
-| `NUCBOT_AGENT_UID`, `NUCBOT_AGENT_GID`, `NUCBOT_AGENT_HOME`                  | User the agent server runs as (set in the container)                                        |
+| Variable                                                    | Description                                                                                                |
+| ----------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------- |
+| `OPENCODE_API_KEY`                                          | OpenCode Go key (this or `OPENROUTER_API_KEY` is required)                                                 |
+| `OPENROUTER_API_KEY`                                        | OpenRouter API key, used when `OPENCODE_API_KEY` is not set                                                |
+| `NUCBOT_MODEL`                                              | Default model (`provider/model`); otherwise the provider's default                                         |
+| `NUCBOT_SMALL_MODEL`                                        | Model for session titles; otherwise the provider's default                                                 |
+| `NUCBOT_AGENT`                                              | Terminal agent (default `nucbot`)                                                                          |
+| `NUCBOT_SERVER_URL`                                         | Terminal: connect to a running opencode server instead of starting one                                     |
+| `NUCBOT_ENGINE_BIN`                                         | Path to the opencode executable                                                                            |
+| `SLACK_BOT_TOKEN`, `SLACK_APP_TOKEN`                        | Slack bot and app-level tokens                                                                             |
+| `GH_TOKEN` (or `GITHUB_TOKEN`)                              | GitHub token; otherwise `gh auth token`                                                                    |
+| `NUCBOT_GITHUB_OWNERS`                                      | Comma-separated organizations and users whose repositories NucBot may use; empty allows any                |
+| `NUCBOT_DATA_DIR`                                           | Clones and thread state (VM: `/var/lib/nucbot`)                                                            |
+| `NUCBOT_SLACK_AGENT`                                        | Slack default agent (default `nucbot-manager`); channels can override it                                   |
+| `NUCBOT_TZ`                                                 | Time zone for Slack schedules (default `Europe/Istanbul`)                                                  |
+| `NUCBOT_AGENT_UID`, `NUCBOT_AGENT_GID`, `NUCBOT_AGENT_HOME` | User the agent server runs as (set by `deploy/install.sh`)                                                 |
+| `LINEAR_API_KEY`                                            | Linear API key; enables the Linear tools                                                                   |
+| `LINEAR_MCP_URL`                                            | Linear MCP endpoint (default `https://mcp.linear.app/mcp`)                                                 |
+| `GRANOLA_FOLDERS`                                           | Comma-separated Granola folder names or ids the Slack agents may read; enables Granola (`granola:login`)   |
+| `NUCBOT_ADMIN_TOKEN`                                        | Admin UI token, at least 24 characters; without it the admin UI is off (`deploy/install.sh` generates one) |
+| `NUCBOT_ADMIN_HOST`, `NUCBOT_ADMIN_PORT`                    | Admin UI address (default `127.0.0.1:8787`)                                                                |
 
 ## Development
 
