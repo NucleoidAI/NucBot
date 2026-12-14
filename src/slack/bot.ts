@@ -50,7 +50,7 @@ export type RunningInfo = {
   steps: number
 }
 
-export type ScheduleView = Schedule & { when: string; nextRunAt?: number; channelName: string; targetNames: string[]; createdByName: string }
+export type ScheduleView = Schedule & { when: string; nextRunAt?: number; channelName: string; targetNames: string[]; createdByName: string; images?: Record<string, string> }
 
 type SlashCommand = { name: string; arguments: string; agent?: string }
 
@@ -185,6 +185,7 @@ export class SlackBot {
   private botId?: string
   private channelWatcher?: (channel: string, message: SlackMessage) => void
   private emojiCache?: { at: number; list?: Record<string, string> }
+  private peopleCache?: { at: number; list: Promise<SlackPerson[]> }
 
   constructor(private readonly options: SlackBotOptions) {
     this.app = new App({
@@ -621,6 +622,9 @@ export class SlackBot {
   }
 
   async scheduleViews(): Promise<ScheduleView[]> {
+    const people = await this.people().catch(() => [] as SlackPerson[])
+    const imageOf = new Map(people.filter((p) => p.image).map((p) => [p.id, p.image!]))
+    const images = (ids: string[]) => Object.fromEntries(ids.filter((id) => imageOf.has(id)).map((id) => [id, imageOf.get(id)!]))
     return Promise.all(
       this.options.store.schedules().map(async (s) => ({
         ...s,
@@ -629,6 +633,7 @@ export class SlackBot {
         channelName: await this.channelName(s.channel),
         targetNames: await Promise.all(s.targets.map((u) => this.userName(u))),
         createdByName: s.createdBy === "admin" ? "admin" : await this.userName(s.createdBy),
+        images: images([...s.targets, s.createdBy]),
       })),
     )
   }
@@ -718,6 +723,14 @@ export class SlackBot {
   }
 
   async people(): Promise<SlackPerson[]> {
+    if (this.peopleCache && Date.now() - this.peopleCache.at < 5 * 60_000) return this.peopleCache.list
+    const list = this.fetchPeople()
+    this.peopleCache = { at: Date.now(), list }
+    list.then((l) => !l.length && (this.peopleCache = undefined)).catch(() => (this.peopleCache = undefined))
+    return list
+  }
+
+  private async fetchPeople(): Promise<SlackPerson[]> {
     const members: NonNullable<Awaited<ReturnType<WebClient["users"]["list"]>>["members"]> = []
     let cursor: string | undefined
     do {
@@ -733,6 +746,7 @@ export class SlackBot {
         name: `@${u.profile?.display_name || u.real_name || u.name}`,
         realName: u.profile?.real_name || u.real_name || "",
         ...(u.profile?.email ? { email: u.profile.email } : {}),
+        ...(u.profile?.image_72 ? { image: u.profile.image_72 } : {}),
       }))
       .sort((a, b) => a.name.localeCompare(b.name))
   }

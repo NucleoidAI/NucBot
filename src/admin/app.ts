@@ -52,7 +52,9 @@ type Schedule = {
   repo?: string
   targets: string[]
   targetNames: string[]
+  createdBy: string
   createdByName: string
+  images?: Record<string, string>
   lastRunAt?: number
   nextRunAt?: number
   paused?: boolean
@@ -95,7 +97,7 @@ type Definitions = {
   pendingApply: boolean
 }
 
-type SlackPerson = { id: string; name: string; realName: string; email?: string }
+type SlackPerson = { id: string; name: string; realName: string; email?: string; image?: string }
 type LinearUser = { id: string; name: string; displayName: string; email: string; active: boolean; guest: boolean }
 type Link = { id: string; name: string; email: string }
 type Access = { everyone: boolean; users: string[] }
@@ -1057,9 +1059,14 @@ function writeCron(t: ScheduleTime): string {
   return days ? `${Number(minute)} ${Number(hour)} * * ${days}` : ""
 }
 
-function scheduleTarget(s: Schedule): { icon: string; title: string; detail: string } {
-  if (s.targets.length) return { icon: "team", title: s.targetNames.join(", "), detail: s.targets.length === 1 ? "In their DM" : "Each in their own DM" }
-  return { icon: "hash", title: s.channelName, detail: "Answers in a thread" }
+function scheduleTarget(s: Schedule): { icon: string; title: Child; detail: string } {
+  if (!s.targets.length) return { icon: "hash", title: s.channelName, detail: "Answers in a thread" }
+  const people = s.targets.map((id, i) => ({ name: s.targetNames[i] ?? id, image: s.images?.[id] }))
+  return {
+    icon: "team",
+    title: h("span", { class: "schedule-people" }, avatarStack(people), h("span", {}, s.targetNames.join(", "))),
+    detail: s.targets.length === 1 ? "In their DM" : "Each in their own DM",
+  }
 }
 
 async function schedulesPage(): Promise<HTMLElement> {
@@ -1125,7 +1132,7 @@ async function schedulesPage(): Promise<HTMLElement> {
             iconBadge("sparkle", "accent", 18),
             "Runs",
             h("span", { class: "mono clamp", title: s.text }, s.text),
-            h("span", { class: "schedule-run" }, agentTag(s.agent), s.repo ? h("span", { class: "mono" }, s.repo) : null, h("span", {}, `by ${s.createdByName}`)),
+            h("span", { class: "schedule-run" }, agentTag(s.agent), s.repo ? h("span", { class: "mono" }, s.repo) : null, h("span", { class: "schedule-by" }, "by", s.createdBy === "admin" ? h("span", {}, "admin") : [avatar(s.createdByName, s.images?.[s.createdBy], "xs"), h("span", {}, s.createdByName)])),
           ),
         ),
       )
@@ -1269,7 +1276,7 @@ async function scheduleDrawer(existing?: Schedule) {
                   renderPicked()
                 },
               }),
-              h("span", { class: "avatar avatar--xs", "aria-hidden": "true" }, initials(p.realName || p.name)),
+              avatar(p.realName || p.name, p.image, "xs"),
               h("span", {}, p.name),
             ),
           )
@@ -1423,11 +1430,35 @@ function initials(name: string): string {
   return ((parts[0]?.[0] ?? "?") + (parts[1]?.[0] ?? "")).toLocaleUpperCase("tr")
 }
 
+function avatar(name: string, image?: string, size?: "xs" | "sm"): HTMLElement {
+  const el = h("span", { class: `avatar${size ? ` avatar--${size}` : ""}`, "aria-hidden": "true" })
+  const letters = () => el.replaceChildren(initials(name))
+  if (!image) {
+    letters()
+    return el
+  }
+  const img = h("img", { src: image, alt: "", loading: "lazy", decoding: "async", referrerpolicy: "no-referrer" }) as HTMLImageElement
+  img.addEventListener("error", letters, { once: true })
+  el.classList.add("avatar--photo")
+  el.append(img)
+  return el
+}
+
+function avatarStack(people: { name: string; image?: string }[], max = 4): HTMLElement {
+  const shown = people.slice(0, max)
+  return h(
+    "span",
+    { class: "avatar-stack" },
+    shown.map((p) => avatar(p.name, p.image, "sm")),
+    people.length > max ? h("span", { class: "avatar avatar--sm avatar--more" }, `+${people.length - max}`) : null,
+  )
+}
+
 function person(p: SlackPerson): HTMLElement {
   return h(
     "div",
     { class: "person" },
-    h("span", { class: "avatar", "aria-hidden": "true" }, initials(p.realName || p.name)),
+    avatar(p.realName || p.name, p.image),
     h("div", { class: "person__text" }, h("p", { class: "strong" }, p.name), h("p", { class: "sub" }, [p.realName, p.email].filter(Boolean).join(" · ") || "No name or email in Slack")),
   )
 }

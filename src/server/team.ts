@@ -2,7 +2,7 @@ import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "
 import path from "node:path"
 
 export type LinearUser = { id: string; name: string; displayName: string; email: string; active: boolean; guest: boolean }
-export type SlackPerson = { id: string; name: string; realName: string; email?: string }
+export type SlackPerson = { id: string; name: string; realName: string; email?: string; image?: string }
 export type Link = { id: string; name: string; email: string }
 export type Access = { everyone: boolean; users: string[] }
 
