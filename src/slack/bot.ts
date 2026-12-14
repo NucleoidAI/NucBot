@@ -11,7 +11,7 @@ import type { Schedule, Store } from "../server/store.ts"
 import type { SlackPerson, Team } from "../server/team.ts"
 import type { SlackMessage } from "../hooks/threads.ts"
 import { importItems, type ImportResult } from "../hooks/service.ts"
-import { checkSchedule, formatTime, nextRun, parseWhen, TIMEZONE, type ScheduleInput } from "./schedule.ts"
+import { checkCron, checkSchedule, describeCron, formatTime, nextRun, parseWhen, TIMEZONE, upcomingRuns, type ScheduleInput } from "./schedule.ts"
 
 export type SlackBotOptions = {
   botToken: string
@@ -50,7 +50,7 @@ export type RunningInfo = {
   steps: number
 }
 
-export type ScheduleView = Schedule & { nextRunAt?: number; channelName: string; targetNames: string[]; createdByName: string }
+export type ScheduleView = Schedule & { when: string; nextRunAt?: number; channelName: string; targetNames: string[]; createdByName: string }
 
 type SlashCommand = { name: string; arguments: string; agent?: string }
 
@@ -487,36 +487,87 @@ export class SlackBot {
   async createSchedule(input: {
     channel: string
     team?: string
-    when: string
+    when?: string
+    cron?: string
     text?: string
     targets: string[]
     createdBy: string
   }): Promise<Schedule | { error: string }> {
-    const { store } = this.options
-    const when = parseWhen(input.text === undefined ? input.when : `${input.when} ${input.text}`)
+    const when = this.scheduleTime(input)
     if ("error" in when) return when
-    const parsed = await this.interpret(when.rest)
-    if ("error" in parsed) return parsed
-    const agent = parsed.command?.agent ?? parsed.picked ?? store.channelAgent(input.channel) ?? this.options.agent
-    if (agent === CODER) return { error: "The coder cannot be scheduled: it changes code and opens pull requests, which needs someone to ask for it." }
-    const refused = input.createdBy === "admin" ? undefined : this.refusal(input.createdBy, agent)
-    if (refused) return { error: refused }
-    const { ref, note } = await this.resolveRepo({ channel: input.channel, threadTs: "", user: input.createdBy, text: parsed.text })
-    if (note) return { error: note }
-    const schedule = store.addSchedule({
+    const run = await this.scheduleRun(input.channel, when.rest, input.createdBy)
+    if ("error" in run) return run
+    const schedule = this.options.store.addSchedule({
       channel: input.channel,
       team: input.team,
       cron: when.cron,
       label: when.label,
       text: when.rest,
-      agent,
-      repo: ref ? repoKey(ref) : undefined,
+      ...run,
       targets: input.targets,
       createdBy: input.createdBy,
       createdAt: Date.now(),
     })
     this.register(schedule)
     return schedule
+  }
+
+  async editSchedule(id: number, input: { channel: string; cron: string; text: string; targets: string[] }): Promise<Schedule | { error: string } | undefined> {
+    const { store } = this.options
+    const current = store.schedules().find((s) => s.id === id)
+    if (!current) return undefined
+    const when = this.scheduleTime(input)
+    if ("error" in when) return when
+    const run = await this.scheduleRun(input.channel, when.rest, "admin")
+    if ("error" in run) return run
+    store.updateSchedule(id, { channel: input.channel, cron: when.cron, label: when.label, text: when.rest, agent: run.agent, repo: run.repo, targets: input.targets })
+    const updated = store.schedules().find((s) => s.id === id)!
+    this.register(updated)
+    return updated
+  }
+
+  async previewSchedule(input: { channel?: string; cron?: string; text?: string }) {
+    const cron = (input.cron ?? "").trim()
+    const cronError = cron ? checkCron(cron) : "Pick when it runs"
+    const text = (input.text ?? "").trim()
+    const run = text ? await this.scheduleRun(input.channel ?? "", text, "admin") : undefined
+    return {
+      when: cronError ? undefined : describeCron(cron),
+      next: cronError ? [] : upcomingRuns(cron, 3).map((d) => d.getTime()),
+      cronError,
+      agent: run && "agent" in run ? run.agent : undefined,
+      repo: run && "agent" in run ? run.repo : undefined,
+      textError: run && "error" in run ? run.error : undefined,
+    }
+  }
+
+  async commandList(): Promise<{ name: string; description?: string; agent?: string }[]> {
+    return (await this.commands()).map((c) => ({ name: c.name, description: c.description, agent: c.agent }))
+  }
+
+  private scheduleTime(input: { when?: string; cron?: string; text?: string }): { cron: string; label: string; rest: string } | { error: string } {
+    if (input.cron !== undefined) {
+      const cron = input.cron.trim().replace(/\s+/g, " ")
+      const error = checkCron(cron)
+      if (error) return { error }
+      const rest = (input.text ?? "").trim()
+      if (!rest) return { error: "Write the message to run" }
+      return { cron, label: describeCron(cron), rest }
+    }
+    return parseWhen(input.text === undefined ? (input.when ?? "") : `${input.when ?? ""} ${input.text}`)
+  }
+
+  private async scheduleRun(channel: string, text: string, createdBy: string): Promise<{ agent: string; repo?: string } | { error: string }> {
+    const { store } = this.options
+    const parsed = await this.interpret(text)
+    if ("error" in parsed) return parsed
+    const agent = parsed.command?.agent ?? parsed.picked ?? store.channelAgent(channel) ?? this.options.agent
+    if (agent === CODER) return { error: "The coder cannot be scheduled: it changes code and opens pull requests, which needs someone to ask for it." }
+    const refused = createdBy === "admin" ? undefined : this.refusal(createdBy, agent)
+    if (refused) return { error: refused }
+    const { ref, note } = await this.resolveRepo({ channel, threadTs: "", user: createdBy, text: parsed.text })
+    if (note) return { error: note }
+    return { agent, repo: ref ? repoKey(ref) : undefined }
   }
 
   exportSchedules(): { schedules: ScheduleInput[] } {
@@ -573,6 +624,7 @@ export class SlackBot {
     return Promise.all(
       this.options.store.schedules().map(async (s) => ({
         ...s,
+        when: describeCron(s.cron),
         nextRunAt: s.paused ? undefined : nextRun(s.cron)?.getTime(),
         channelName: await this.channelName(s.channel),
         targetNames: await Promise.all(s.targets.map((u) => this.userName(u))),

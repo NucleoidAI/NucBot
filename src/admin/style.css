@@ -3099,3 +3099,134 @@ select.input {
     grid-template-columns: minmax(0, 1fr);
   }
 }
+
+.picker__grid--3 {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+
+.event-opt__text {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.event-opt__sub {
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 400;
+}
+
+.day-toggles {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.day-toggle {
+  min-width: 52px;
+  min-height: 36px;
+  padding: 0 10px;
+  border: 1px solid var(--line-2);
+  border-radius: var(--r-md);
+  background: var(--field);
+  color: var(--ink-2);
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: border-color 140ms var(--ease), background-color 140ms var(--ease), color 140ms var(--ease);
+}
+
+.day-toggle:hover {
+  border-color: var(--accent-line);
+}
+
+.day-toggle[aria-pressed="true"] {
+  border-color: var(--accent-line);
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.time-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+}
+
+.input--time {
+  width: 128px;
+  font-variant-numeric: tabular-nums;
+  font-size: 15px;
+  font-weight: 600;
+}
+
+.chip--var.is-on {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.schedule-preview {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 12px 14px;
+  border: 1px solid var(--accent-line);
+  border-radius: var(--r-md);
+  background: var(--accent-soft);
+}
+
+.schedule-preview__title {
+  font-weight: 650;
+}
+
+.schedule-preview__next {
+  margin-top: 2px;
+  color: var(--ink-2);
+  font-size: 12.5px;
+  font-variant-numeric: tabular-nums;
+}
+
+.schedule-preview.is-bad {
+  border-color: var(--bad);
+  background: var(--bad-soft);
+}
+
+.schedule-preview.is-bad .schedule-preview__title {
+  color: var(--bad);
+  font-weight: 550;
+}
+
+.schedule-agent {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  min-height: 24px;
+  font-size: 13px;
+}
+
+.schedule-agent__bad {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--bad);
+}
+
+.schedule-run {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 10px;
+}
+
+.avatar--xs {
+  width: 20px;
+  height: 20px;
+  font-size: 9px;
+}
+
+@media (max-width: 640px) {
+  .picker__grid--3 {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}

@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test"
-import { checkCron, checkSchedule, parseWhen } from "./schedule.ts"
+import { checkCron, checkSchedule, describeCron, parseWhen } from "./schedule.ts"
 
 describe("parseWhen", () => {
   const cases: [string, string, string][] = [
@@ -69,5 +69,18 @@ describe("checkSchedule", () => {
     expect(() => checkSchedule({ ...raw, text: " " }, agents)).toThrow("message")
     expect(() => checkSchedule({ ...raw, targets: ["ayse"] }, agents)).toThrow("Slack users")
     expect(() => checkSchedule({ ...raw, repo: "not a repo" }, agents)).toThrow("repository")
+  })
+})
+
+describe("describeCron", () => {
+  test("says when a schedule runs in plain words", () => {
+    expect(describeCron("0 9 * * 1-5")).toBe("Weekdays at 09:00")
+    expect(describeCron("30 18 * * *")).toBe("Every day at 18:30")
+    expect(describeCron("0 10 * * 0,6")).toBe("Weekends at 10:00")
+    expect(describeCron("0 14 * * 1,4")).toBe("Monday and Thursday at 14:00")
+    expect(describeCron("15 8 * * 0,2,5")).toBe("Tue, Fri, Sun at 08:15")
+    expect(describeCron("0 * * * *")).toBe("Every hour")
+    expect(describeCron("45 * * * *")).toBe("Every hour at :45")
+    expect(describeCron("0 9 1 * *")).toBe("0 9 1 * *")
   })
 })

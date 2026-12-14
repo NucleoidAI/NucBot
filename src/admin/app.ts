@@ -44,6 +44,7 @@ type Schedule = {
   id: number
   channel: string
   channelName: string
+  when: string
   cron: string
   label: string
   text: string
@@ -223,6 +224,11 @@ const ICONS: Record<string, string> = {
   minus: "M7 12h10",
   download: "M12 4v11 M7 10l5 5 5-5 M5 20h14",
   upload: "M12 20V9 M7 14l5-5 5 5 M5 4h14",
+  repeat: "M17 2l3 3-3 3 M4 11V9a4 4 0 0 1 4-4h12 M7 22l-3-3 3-3 M20 13v2a4 4 0 0 1-4 4H4",
+  briefcase: "M4 8h16v11H4z M9 8V5h6v3 M4 13h16",
+  sun: "M12 8a4 4 0 1 0 0 8a4 4 0 1 0 0-8z M12 2v2 M12 20v2 M4.9 4.9l1.4 1.4 M17.7 17.7l1.4 1.4 M2 12h2 M20 12h2 M4.9 19.1l1.4-1.4 M17.7 6.3l1.4-1.4",
+  calendarCheck: "M4 6h16v14H4z M4 10h16 M8 3v4 M16 3v4 M9 15l2 2 4-4",
+  code: "M8 7l-5 5 5 5 M16 7l5 5-5 5",
 }
 
 function icon(name: string, size = 16): SVGElement {
@@ -993,6 +999,69 @@ function costChart(days: string[], rows: DailyCost[], agents: string[]): HTMLEle
   return host
 }
 
+type Repeat = "daily" | "weekdays" | "weekends" | "days" | "hourly" | "cron"
+type ScheduleTime = { repeat: Repeat; days: number[]; time: string; minute: number; cron: string }
+type ScheduleOptions = { channels: { id: string; name: string }[]; people: SlackPerson[]; commands: { name: string; description?: string; agent?: string }[]; timezone: string }
+type SchedulePreview = { when?: string; next: number[]; cronError?: string; agent?: string; repo?: string; textError?: string }
+
+const REPEATS: { value: Repeat; icon: string; tone: string; title: string; sub: string }[] = [
+  { value: "daily", icon: "repeat", tone: "blue", title: "Every day", sub: "Seven days a week" },
+  { value: "weekdays", icon: "briefcase", tone: "indigo", title: "Weekdays", sub: "Monday to Friday" },
+  { value: "weekends", icon: "sun", tone: "amber", title: "Weekends", sub: "Saturday and Sunday" },
+  { value: "days", icon: "calendarCheck", tone: "green", title: "Some days", sub: "Pick the days" },
+  { value: "hourly", icon: "clock", tone: "purple", title: "Every hour", sub: "Around the clock" },
+  { value: "cron", icon: "code", tone: "muted", title: "Cron", sub: "Write it yourself" },
+]
+
+const WEEK: [number, string, string][] = [
+  [1, "Mon", "Monday"],
+  [2, "Tue", "Tuesday"],
+  [3, "Wed", "Wednesday"],
+  [4, "Thu", "Thursday"],
+  [5, "Fri", "Friday"],
+  [6, "Sat", "Saturday"],
+  [0, "Sun", "Sunday"],
+]
+
+const QUICK_TIMES = ["09:00", "10:00", "13:00", "17:30"]
+
+function cronDayList(field: string): number[] | undefined {
+  if (field === "*") return [0, 1, 2, 3, 4, 5, 6]
+  const days = new Set<number>()
+  for (const part of field.split(",")) {
+    const range = part.match(/^(\d)(?:-(\d))?$/)
+    if (!range) return undefined
+    for (let d = Number(range[1]); d <= Number(range[2] ?? range[1]); d++) days.add(d % 7)
+  }
+  return [...days].sort((a, b) => a - b)
+}
+
+function readCron(cron: string): ScheduleTime {
+  const base: ScheduleTime = { repeat: "weekdays", days: [1, 2, 3, 4, 5], time: "09:00", minute: 0, cron }
+  const hourly = cron.match(/^(\d{1,2}) \* \* \* \*$/)
+  if (hourly) return { ...base, repeat: "hourly", minute: Number(hourly[1]) }
+  const timed = cron.match(/^(\d{1,2}) (\d{1,2}) \* \* (\S+)$/)
+  const days = timed ? cronDayList(timed[3]!) : undefined
+  if (!timed || !days?.length) return { ...base, repeat: "cron" }
+  const time = `${timed[2]!.padStart(2, "0")}:${timed[1]!.padStart(2, "0")}`
+  const key = days.join(",")
+  const repeat: Repeat = key === "0,1,2,3,4,5,6" ? "daily" : key === "1,2,3,4,5" ? "weekdays" : key === "0,6" ? "weekends" : "days"
+  return { ...base, repeat, days, time }
+}
+
+function writeCron(t: ScheduleTime): string {
+  if (t.repeat === "cron") return t.cron.trim()
+  if (t.repeat === "hourly") return `${t.minute} * * * *`
+  const [hour = "9", minute = "0"] = t.time.split(":")
+  const days = t.repeat === "daily" ? "*" : t.repeat === "weekdays" ? "1-5" : t.repeat === "weekends" ? "0,6" : [...t.days].sort((a, b) => a - b).join(",")
+  return days ? `${Number(minute)} ${Number(hour)} * * ${days}` : ""
+}
+
+function scheduleTarget(s: Schedule): { icon: string; title: string; detail: string } {
+  if (s.targets.length) return { icon: "team", title: s.targetNames.join(", "), detail: s.targets.length === 1 ? "In their DM" : "Each in their own DM" }
+  return { icon: "hash", title: s.channelName, detail: "Answers in a thread" }
+}
+
 async function schedulesPage(): Promise<HTMLElement> {
   const schedules = await api<Schedule[]>("/api/schedules")
   const act = async (fn: () => Promise<unknown>, done: string) => {
@@ -1001,106 +1070,352 @@ async function schedulesPage(): Promise<HTMLElement> {
       toast(done)
       await show()
     } catch (err) {
-      toast(message(err), "bad")
+      if (!(err instanceof SignedOut)) toast(message(err), "bad")
     }
   }
-  const rows = schedules
+  const remove = async (s: Schedule) => {
+    if (await confirmDialog(`Delete “${s.when}”?`, `“${s.text}” stops running. This cannot be undone.`, "Delete schedule", true))
+      await act(() => api(`/api/schedules/${s.id}`, { method: "DELETE" }), "Schedule deleted")
+  }
+  const arrow = () => h("span", { class: "flow-arrow", "aria-hidden": "true" }, icon("arrow", 16))
+
+  const cards = schedules
     .sort((a, b) => (a.paused ? 1 : 0) - (b.paused ? 1 : 0) || (a.nextRunAt ?? 0) - (b.nextRunAt ?? 0))
-    .map((s) =>
-      h(
-        "tr",
-        { class: s.paused ? "is-paused" : "" },
-        h("td", { class: "nowrap" }, h("div", {}, s.label), h("div", { class: "sub mono" }, s.cron)),
-        h("td", { class: "nowrap" }, s.paused ? badge("Paused") : s.nextRunAt ? [h("div", {}, dateTime(s.nextRunAt)), h("div", { class: "sub" }, relative(s.nextRunAt))] : "—"),
-        h("td", {}, agentTag(s.agent)),
-        h("td", { class: "cell-wide" }, h("div", { class: "mono cell-text", title: s.text }, s.text), s.repo ? h("div", { class: "sub mono" }, s.repo) : null),
-        h("td", {}, s.targets.length ? s.targetNames.map((n) => h("div", {}, `DM ${n}`)) : s.channelName),
-        h("td", { class: "muted" }, s.createdByName),
-        h("td", { class: "nowrap muted" }, s.lastRunAt ? relative(s.lastRunAt) : "Never"),
+    .map((s) => {
+      const target = scheduleTarget(s)
+      const sw = h("input", {
+        type: "checkbox",
+        role: "switch",
+        checked: !s.paused,
+        "aria-label": `${s.when} on`,
+        onchange: () => void act(() => api(`/api/schedules/${s.id}/pause`, { method: "POST", json: { paused: !s.paused } }), s.paused ? "Schedule resumed" : "Schedule paused"),
+      })
+      const repeat = REPEATS.find((r) => r.value === readCron(s.cron).repeat)!
+      return h(
+        "article",
+        { class: `hook-card${s.paused ? " is-paused" : ""}` },
         h(
-          "td",
-          { class: "cell-actions" },
-          button("Run now", { small: true, icon: "play", onClick: () => act(() => api(`/api/schedules/${s.id}/run`, { method: "POST", json: {} }), `Schedule #${s.id} started`) }),
-          button(s.paused ? "Resume" : "Pause", { small: true, icon: s.paused ? "play" : "pause", onClick: () => act(() => api(`/api/schedules/${s.id}/pause`, { method: "POST", json: { paused: !s.paused } }), s.paused ? "Resumed" : "Paused") }),
-          iconButton("trash", `Delete schedule #${s.id}`, async () => {
-            if (await confirmDialog(`Delete schedule #${s.id}?`, `“${s.text}” stops running ${s.label}. This cannot be undone.`, "Delete schedule", true))
-              await act(() => api(`/api/schedules/${s.id}`, { method: "DELETE" }), "Schedule deleted")
-          }),
+          "header",
+          { class: "hook-card__head" },
+          h("label", { class: "switch", title: s.paused ? "Paused: turn on to resume" : "On: turn off to pause" }, sw, h("span", { class: "switch__track" })),
+          h("h3", { class: "hook-card__name" }, s.when),
+          s.paused ? h("span", { class: "pill" }, "Paused") : null,
+          h(
+            "p",
+            { class: "hook-card__stats" },
+            icon("play", 13),
+            s.lastRunAt ? h("span", {}, `Ran ${relative(s.lastRunAt)}`) : h("span", { class: "muted" }, "Not run yet"),
+          ),
+          h(
+            "div",
+            { class: "hook-card__actions" },
+            button("Run now", { small: true, icon: "play", title: "Run it once now, without changing the schedule", onClick: () => void act(() => api(`/api/schedules/${s.id}/run`, { method: "POST", json: {} }), "Started: watch the thread in Slack") }),
+            button("Edit", { small: true, icon: "edit", onClick: () => void scheduleDrawer(s) }),
+            iconButton("trash", `Delete ${s.when}`, () => void remove(s)),
+          ),
         ),
-      ),
-    )
+        h(
+          "div",
+          { class: "hook-flow" },
+          flowStep(iconBadge(repeat.icon, repeat.tone, 18), "When", s.when, s.paused ? "Paused" : s.nextRunAt ? `Next ${dateTime(s.nextRunAt)} · ${relative(s.nextRunAt)}` : null),
+          arrow(),
+          flowStep(marked(iconBadge(target.icon, "slack", 18), brand("slack", 11)), "Posts to", target.title, target.detail),
+          arrow(),
+          flowStep(
+            iconBadge("sparkle", "accent", 18),
+            "Runs",
+            h("span", { class: "mono clamp", title: s.text }, s.text),
+            h("span", { class: "schedule-run" }, agentTag(s.agent), s.repo ? h("span", { class: "mono" }, s.repo) : null, h("span", {}, `by ${s.createdByName}`)),
+          ),
+        ),
+      )
+    })
+
   return h(
     "div",
     {},
-    pageHead("Schedules", `Commands that run at set times, in every channel. Times in ${state.timezone}.`, [...transferButtons("schedules", "schedule"), button("New schedule", { kind: "primary", icon: "plus", onClick: () => void scheduleDrawer() })]),
-    panel(
-      null,
-      { flush: true },
-      rows.length
-        ? table(["When", "Next run", "Agent", "Message", "Posts to", "Created by", "Last run", ""], rows)
-        : empty("No schedules yet", "Add one here, or in Slack with @nucbot schedule add weekdays 09:00 /standup."),
-    ),
+    pageHead("Schedules", `Messages NucBot runs at set times, as if someone sent them. Times in ${state.timezone}.`, [
+      ...transferButtons("schedules", "schedule"),
+      button("New schedule", { kind: "primary", icon: "plus", onClick: () => void scheduleDrawer() }),
+    ]),
+    cards.length
+      ? h("div", { class: "hook-cards" }, cards)
+      : panel(
+          null,
+          {},
+          h(
+            "div",
+            { class: "empty" },
+            h("p", { class: "empty__title" }, "No schedules yet"),
+            h("p", { class: "empty__note" }, "Run /standup every weekday morning, release notes on Fridays, anything you would ask NucBot for."),
+            button("New schedule", { kind: "primary", icon: "plus", onClick: () => void scheduleDrawer() }),
+          ),
+        ),
   )
 }
 
-async function scheduleDrawer() {
-  const [channels, people] = await Promise.all([api<{ id: string; name: string }[]>("/api/channels"), api<{ id: string; name: string }[]>("/api/people").catch(() => [])])
-  let mode: "channel" | "people" = "channel"
+async function scheduleDrawer(existing?: Schedule) {
+  let options: ScheduleOptions
+  try {
+    options = await api<ScheduleOptions>("/api/schedules/options")
+  } catch (err) {
+    if (!(err instanceof SignedOut)) toast(message(err), "bad")
+    return
+  }
+  const time = readCron(existing?.cron ?? "0 9 * * 1-5")
+  let mode: "channel" | "people" = existing?.targets.length ? "people" : "channel"
+  let channelId = existing && !existing.targets.length ? existing.channel : (options.channels[0]?.id ?? "")
+  if (channelId && !options.channels.some((c) => c.id === channelId)) options.channels.unshift({ id: channelId, name: existing?.channelName ?? channelId })
+  const picked = new Set(existing?.targets ?? [])
+
+  const repeatButtons = REPEATS.map((r) =>
+    h(
+      "button",
+      { type: "button", role: "radio", class: "event-opt", "aria-checked": String(r.value === time.repeat), onclick: () => pickRepeat(r.value) },
+      iconBadge(r.icon, r.tone, 15),
+      h("span", { class: "event-opt__text" }, h("span", {}, r.title), h("span", { class: "event-opt__sub" }, r.sub)),
+    ),
+  )
+  const dayButtons = WEEK.map(([day, short, long]) =>
+    h(
+      "button",
+      {
+        type: "button",
+        class: "day-toggle",
+        "aria-pressed": String(time.days.includes(day)),
+        "aria-label": long,
+        title: long,
+        onclick: (e: MouseEvent) => {
+          time.days = time.days.includes(day) ? time.days.filter((d) => d !== day) : [...time.days, day]
+          ;(e.currentTarget as HTMLElement).setAttribute("aria-pressed", String(time.days.includes(day)))
+          update()
+        },
+      },
+      short,
+    ),
+  )
+  const clock = h("input", { class: "input input--time", type: "time", value: time.time, required: true }) as HTMLInputElement
+  clock.addEventListener("input", () => {
+    if (!clock.value) return
+    time.time = clock.value
+    renderQuick()
+    update()
+  })
+  const quick = h("div", { class: "chips" })
+  const renderQuick = () =>
+    quick.replaceChildren(
+      ...QUICK_TIMES.map((t) =>
+        h(
+          "button",
+          {
+            type: "button",
+            class: `chip chip--var${t === time.time ? " is-on" : ""}`,
+            onclick: () => {
+              time.time = t
+              clock.value = t
+              renderQuick()
+              update()
+            },
+          },
+          t,
+        ),
+      ),
+    )
+  const minute = h(
+    "select",
+    { class: "input input--short", onchange: (e: Event) => ((time.minute = Number((e.target as HTMLSelectElement).value)), update()) },
+    [0, 15, 30, 45].concat([0, 15, 30, 45].includes(time.minute) ? [] : [time.minute]).map((m) => h("option", { value: m, selected: m === time.minute }, `:${String(m).padStart(2, "0")}`)),
+  ) as HTMLSelectElement
+  const cron = h("input", { class: "input mono", type: "text", value: time.repeat === "cron" ? time.cron : writeCron(time), placeholder: "0 9 * * 1-5", autocomplete: "off", spellcheck: false }) as HTMLInputElement
+  cron.addEventListener("input", () => {
+    time.cron = cron.value
+    update()
+  })
+
+  const daysField = h("div", { class: "field" }, h("p", { class: "field__label" }, "Days"), h("div", { class: "day-toggles", role: "group", "aria-label": "Days" }, dayButtons))
+  const timeField = h("div", { class: "field" }, h("label", { class: "field__label", for: "schedule-time" }, "Time"), h("div", { class: "time-row" }, (clock.id = "schedule-time", clock), quick))
+  const minuteField = field("At minute", minute, "Runs once an hour, at this minute past the hour.")
+  const cronField = field("Cron expression", cron, h("span", {}, "minute · hour · day of month · month · day of week. ", h("span", { class: "mono" }, "0 9 * * 1-5"), " is weekdays at 09:00. At most every 15 minutes."))
+
+  const whenTitle = h("p", { class: "schedule-preview__title" })
+  const whenNext = h("p", { class: "schedule-preview__next" })
+  const whenBox = h("div", { class: "schedule-preview" }, iconBadge("clock", "accent", 16), h("div", {}, whenTitle, whenNext))
+
   const channel = h(
     "select",
-    { class: "input" },
-    channels.length ? channels.sort((a, b) => a.name.localeCompare(b.name)).map((c) => h("option", { value: c.id }, c.name)) : h("option", { value: "" }, "NucBot is in no channel yet"),
+    { class: "input", onchange: (e: Event) => ((channelId = (e.target as HTMLSelectElement).value), update()) },
+    options.channels.length ? options.channels.map((c) => h("option", { value: c.id, selected: c.id === channelId }, c.name)) : h("option", { value: "" }, "NucBot is in no channel yet"),
   ) as HTMLSelectElement
-  const peopleBox = h(
+  const channelField = field("Channel", channel, options.channels.length ? "Only channels NucBot is in. Invite it with /invite @nucbot to add one." : "Invite NucBot to a channel with /invite @nucbot first.")
+
+  const search = h("input", { class: "input", type: "search", placeholder: "Search people", autocomplete: "off" }) as HTMLInputElement
+  const peopleBox = h("div", { class: "checks" })
+  const pickedNote = h("p", { class: "field__hint" })
+  const renderPeople = () => {
+    const q = search.value.trim().toLocaleLowerCase("tr")
+    const shown = options.people.filter((p) => picked.has(p.id) || !q || `${p.name} ${p.realName} ${p.email ?? ""}`.toLocaleLowerCase("tr").includes(q))
+    peopleBox.replaceChildren(
+      ...(shown.length
+        ? shown.map((p) =>
+            h(
+              "label",
+              { class: "check" },
+              h("input", {
+                type: "checkbox",
+                checked: picked.has(p.id),
+                onchange: (e: Event) => {
+                  if ((e.target as HTMLInputElement).checked) picked.add(p.id)
+                  else picked.delete(p.id)
+                  renderPicked()
+                },
+              }),
+              h("span", { class: "avatar avatar--xs", "aria-hidden": "true" }, initials(p.realName || p.name)),
+              h("span", {}, p.name),
+            ),
+          )
+        : [h("p", { class: "muted" }, options.people.length ? "Nobody matches." : "Could not load people from Slack.")]),
+    )
+  }
+  const renderPicked = () => (pickedNote.textContent = picked.size ? `${plural(picked.size, "person")} picked: each gets the answer in their own DM.` : "Pick at least one person.")
+  search.addEventListener("input", renderPeople)
+  const peopleField = h("div", { class: "field" }, h("p", { class: "field__label" }, "People"), search, peopleBox, pickedNote)
+
+  const text = h("input", { class: "input mono", type: "text", value: existing?.text ?? "", placeholder: "/standup", autocomplete: "off", spellcheck: false }) as HTMLInputElement
+  text.addEventListener("input", () => update())
+  const commandChips = h(
     "div",
-    { class: "checks" },
-    people.length ? people.map((p) => h("label", { class: "check" }, h("input", { type: "checkbox", value: p.id }), h("span", {}, p.name))) : h("p", { class: "muted" }, "Could not load people from Slack"),
+    { class: "chips" },
+    options.commands.map((c) =>
+      h(
+        "button",
+        {
+          type: "button",
+          class: "chip chip--var",
+          title: c.description ?? "",
+          onclick: () => {
+            text.value = `/${c.name} `
+            text.focus()
+            update()
+          },
+        },
+        `/${c.name}`,
+      ),
+    ),
   )
-  const channelField = field("Channel", channel)
-  const peopleField = h("div", { class: "field", hidden: true }, h("p", { class: "field__label" }, "People"), peopleBox)
-  const when = h("input", { class: "input", type: "text", placeholder: "weekdays 09:00", autocomplete: "off" }) as HTMLInputElement
-  const text = h("input", { class: "input mono", type: "text", placeholder: "/standup", autocomplete: "off" }) as HTMLInputElement
+  const runLine = h("div", { class: "schedule-agent" })
+
+  const step = (n: number, title: string, sub: string, ...content: Child[]) =>
+    h(
+      "section",
+      { class: "hook-step" },
+      h("header", { class: "hook-step__head" }, h("span", { class: "hook-step__num" }, String(n)), h("div", {}, h("h3", { class: "hook-step__title" }, title), h("p", { class: "hook-step__sub" }, sub))),
+      h("div", { class: "hook-step__body" }, content),
+    )
+
   const error = h("p", { class: "form-error", role: "alert", hidden: true })
   const body = h(
     "div",
-    { class: "form" },
-    h(
-      "div",
-      { class: "field" },
-      h("p", { class: "field__label" }, "Post to"),
-      segmented(
+    { class: "hook-form" },
+    step(1, "When", `How often it runs. Times are in ${options.timezone}.`, h("div", { class: "picker__grid picker__grid--3", role: "radiogroup", "aria-label": "How often" }, repeatButtons), daysField, timeField, minuteField, cronField, whenBox),
+    step(
+      2,
+      "Where",
+      "Who sees the answer.",
+      choiceCards<"channel" | "people">(
         [
-          ["channel", "A channel"],
-          ["people", "People’s DMs"],
+          { value: "channel", mark: marked(iconBadge("hash", "slack", 18), brand("slack", 11)), title: "A channel", sub: "Everyone in it sees the answer" },
+          { value: "people", mark: marked(iconBadge("team", "slack", 18), brand("slack", 11)), title: "People’s DMs", sub: "Each person gets their own copy" },
         ],
         mode,
         (v) => {
           mode = v
-          channelField.hidden = v !== "channel"
-          peopleField.hidden = v !== "people"
+          renderMode()
+          update()
         },
         "Post to",
       ),
+      channelField,
+      peopleField,
     ),
-    channelField,
-    peopleField,
-    field("When", when, "weekdays 09:00 · daily 18:30 · monday, thursday 14:00 · hourly · or cron in quotes. Turkish works too: hafta içi 09:00."),
-    field("Message", text, "A command such as /standup or /release-notes this week, or a message with an agent prefix: docs …. The coder cannot be scheduled."),
+    step(
+      3,
+      "What",
+      "The message NucBot runs, as if someone sent it.",
+      h("div", { class: "field" }, h("label", { class: "field__label", for: "schedule-text" }, "Message"), (text.id = "schedule-text", text), h("p", { class: "field__hint" }, "A command, or a message to an agent such as docs sum up this week’s changes. Add owner/repo to work in a repository. The coder cannot be scheduled."), commandChips),
+      runLine,
+    ),
     error,
   )
-  const save = async () => {
-    const targets = [...peopleBox.querySelectorAll<HTMLInputElement>("input:checked")].map((i) => i.value)
+
+  const renderMode = () => {
+    channelField.hidden = mode !== "channel"
+    peopleField.hidden = mode !== "people"
+  }
+  const renderTime = () => {
+    repeatButtons.forEach((b, i) => b.setAttribute("aria-checked", String(REPEATS[i]!.value === time.repeat)))
+    daysField.hidden = time.repeat !== "days"
+    timeField.hidden = time.repeat === "hourly" || time.repeat === "cron"
+    minuteField.hidden = time.repeat !== "hourly"
+    cronField.hidden = time.repeat !== "cron"
+  }
+  const pickRepeat = (repeat: Repeat) => {
+    if (repeat === "cron" && time.repeat !== "cron") cron.value = time.cron = writeCron(time) || time.cron
+    if (repeat === "days" && !time.days.length) time.days = [1]
+    time.repeat = repeat
+    renderTime()
+    update()
+  }
+
+  let timer: ReturnType<typeof setTimeout> | undefined
+  let seq = 0
+  const update = () => {
+    clearTimeout(timer)
+    timer = setTimeout(async () => {
+      const mine = ++seq
+      const cronValue = writeCron(time)
+      const res = await api<SchedulePreview>("/api/schedules/preview", { method: "POST", json: { cron: cronValue, text: text.value, channel: mode === "channel" ? channelId : "" } }).catch(() => undefined)
+      if (!res || mine !== seq) return
+      const noDays = time.repeat === "days" && !time.days.length
+      whenBox.classList.toggle("is-bad", Boolean(res.cronError) || noDays)
+      whenTitle.textContent = noDays ? "Pick at least one day" : (res.cronError ?? res.when ?? "")
+      whenNext.textContent = res.next.length ? `Next: ${res.next.map((t) => dateTime(t)).join("  ·  ")}` : ""
+      whenNext.hidden = !res.next.length
+      runLine.replaceChildren()
+      if (!text.value.trim()) runLine.append(h("span", { class: "muted" }, "Write a message, or pick a command above."))
+      else if (res.textError) runLine.append(h("span", { class: "schedule-agent__bad" }, icon("close", 14), res.textError))
+      else if (res.agent) append(runLine, [h("span", { class: "muted" }, "Runs with"), agentTag(res.agent), res.repo ? [h("span", { class: "muted" }, "in"), h("span", { class: "mono" }, res.repo)] : null])
+    }, 180)
+  }
+
+  const submit = async () => {
+    const payload = { cron: writeCron(time), text: text.value, channel: mode === "channel" ? channelId : "", targets: mode === "people" ? [...picked] : [] }
     try {
-      await api("/api/schedules", { method: "POST", json: { channel: mode === "channel" ? channel.value : "", targets: mode === "people" ? targets : [], when: when.value, text: text.value } })
+      if (existing) await api(`/api/schedules/${existing.id}`, { method: "PUT", json: payload })
+      else await api("/api/schedules", { method: "POST", json: payload })
       d.close()
-      toast("Schedule added")
+      toast(existing ? "Schedule saved" : "Schedule added")
       await show()
     } catch (err) {
+      if (err instanceof SignedOut) return
       error.textContent = message(err)
       error.hidden = false
+      error.scrollIntoView({ behavior: "smooth", block: "center" })
     }
   }
-  const d = drawer("New schedule", "Runs the message as if someone sent it, and answers in its thread.", body, h("div", { class: "drawer__actions" }, button("Cancel", { onClick: () => d.close() }), button("Add schedule", { kind: "primary", onClick: () => void save() })))
+
+  renderQuick()
+  renderPeople()
+  renderPicked()
+  renderMode()
+  renderTime()
+  update()
+  const d = drawer(
+    existing ? "Edit schedule" : "New schedule",
+    existing ? `Changes apply from the next run. It keeps its history${existing.paused ? " and stays paused" : ""}.` : "NucBot runs the message at the times you pick and answers in a thread.",
+    body,
+    h("div", { class: "drawer__actions" }, button("Cancel", { onClick: () => d.close() }), button(existing ? "Save changes" : "Add schedule", { kind: "primary", onClick: () => void submit() })),
+  )
+  d.el.classList.add("drawer--hook")
 }
 
 function initials(name: string): string {

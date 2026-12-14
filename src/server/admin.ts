@@ -46,6 +46,14 @@ function timeZoneOffsetMinutes(timeZone: string): number {
   return (match[1] === "-" ? -1 : 1) * (Number(match[2]) * 60 + Number(match[3] ?? 0))
 }
 
+function schedulePlace(input: Record<string, unknown>): { channel: string; targets: string[] } | { error: string } {
+  const targets = Array.isArray(input.targets) ? [...new Set(input.targets.map(String).filter(Boolean))] : []
+  const channel = String(input.channel ?? "")
+  if (channel) return { channel, targets: [] }
+  if (targets.length) return { channel: targets[0]!, targets }
+  return { error: "Pick a channel or at least one person" }
+}
+
 function definitionKind(value: string | undefined): Kind | undefined {
   return value === "agent" || value === "command" ? value : undefined
 }
@@ -142,17 +150,28 @@ export function startAdmin({ bot, history, definitions, apply, pendingApply, lin
         GET: guard(async () => json(await bot.scheduleViews())),
         POST: guard(async (req) => {
           const input = await body(req)
-          const targets = Array.isArray(input.targets) ? input.targets.map(String).filter(Boolean) : []
-          const channel = String(input.channel ?? "")
-          if (!channel && !targets.length) return fail(400, "Pick a channel or at least one person")
+          const place = schedulePlace(input)
+          if ("error" in place) return fail(400, place.error)
           const created = await bot.createSchedule({
-            channel: channel || targets[0]!,
-            when: String(input.when ?? ""),
+            ...place,
+            ...(typeof input.cron === "string" ? { cron: input.cron } : { when: String(input.when ?? "") }),
             text: String(input.text ?? ""),
-            targets: channel ? [] : targets,
             createdBy: "admin",
           })
           return "error" in created ? fail(400, created.error) : json(created, 201)
+        }),
+      },
+      "/api/schedules/options": {
+        GET: guard(async () => {
+          const [member, known, people, commands] = await Promise.all([bot.memberChannels(), bot.channels(), bot.people(), bot.commandList()])
+          const channels = new Map([...known, ...member].filter((c) => /^[CG]/.test(c.id)).map((c) => [c.id, c]))
+          return json({ channels: [...channels.values()].sort((a, b) => a.name.localeCompare(b.name)), people, commands, timezone: TIMEZONE })
+        }),
+      },
+      "/api/schedules/preview": {
+        POST: guard(async (req) => {
+          const input = await body(req)
+          return json(await bot.previewSchedule({ channel: String(input.channel ?? ""), cron: String(input.cron ?? ""), text: String(input.text ?? "") }))
         }),
       },
       "/api/schedules/export": {
@@ -168,6 +187,14 @@ export function startAdmin({ bot, history, definitions, apply, pendingApply, lin
         }),
       },
       "/api/schedules/:id": {
+        PUT: guard(async (req) => {
+          const input = await body(req)
+          const place = schedulePlace(input)
+          if ("error" in place) return fail(400, place.error)
+          const updated = await bot.editSchedule(Number(req.params.id), { ...place, cron: String(input.cron ?? ""), text: String(input.text ?? "") })
+          if (!updated) return fail(404, "No such schedule")
+          return "error" in updated ? fail(400, updated.error) : json(updated)
+        }),
         DELETE: guard((req) => (bot.deleteSchedule(Number(req.params.id)) ? json({ ok: true }) : fail(404, "No such schedule"))),
       },
       "/api/schedules/:id/pause": {

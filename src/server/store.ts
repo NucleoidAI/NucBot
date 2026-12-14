@@ -100,7 +100,7 @@ export class Store {
     return schedule
   }
 
-  updateSchedule(id: number, patch: Partial<Pick<Schedule, "paused" | "lastRunAt">>) {
+  updateSchedule(id: number, patch: Partial<Omit<Schedule, "id">>) {
     const schedule = this.state.schedules.find((s) => s.id === id)
     if (!schedule) return
     Object.assign(schedule, patch)

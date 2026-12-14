@@ -85,7 +85,7 @@ export type ScheduleInput = Omit<Schedule, "id" | "createdAt" | "lastRunAt">
 export function checkSchedule(input: unknown, agents: string[]): ScheduleInput {
   const u = (input ?? {}) as Record<string, unknown>
   const channel = typeof u.channel === "string" ? u.channel : ""
-  if (!/^[CGD][A-Z0-9]{2,20}$/.test(channel)) throw new Error("No Slack channel")
+  if (!/^[CGDUW][A-Z0-9]{2,20}$/.test(channel)) throw new Error("No Slack channel")
   const cron = typeof u.cron === "string" ? u.cron.trim() : ""
   const error = checkCron(cron)
   if (error) throw new Error(error)
@@ -143,6 +143,45 @@ export function parseWhen(input: string): When | { error: string } {
     error:
       'Start with when it runs: `weekdays 09:00`, `daily 18:30`, `monday 10:00`, `monday, thursday 14:00`, `hourly` (or in Turkish: `hafta içi 09:00`, `her gün 18:30`, `pazartesi 10:00`, `her saat`), or a cron expression in quotes such as `"0 9 * * 1-5"`.',
   }
+}
+
+const DAY_NAMES = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"]
+
+function cronDays(field: string): number[] | undefined {
+  if (field === "*") return [0, 1, 2, 3, 4, 5, 6]
+  const days = new Set<number>()
+  for (const part of field.split(",")) {
+    const range = part.match(/^(\d)(?:-(\d))?$/)
+    if (!range) return undefined
+    const from = Number(range[1])
+    const to = Number(range[2] ?? range[1])
+    if (from > 7 || to > 7 || from > to) return undefined
+    for (let d = from; d <= to; d++) days.add(d % 7)
+  }
+  return [...days].sort((a, b) => a - b)
+}
+
+export function describeCron(cron: string): string {
+  const pad = (n: number) => String(n).padStart(2, "0")
+  const hourly = cron.match(/^(\d{1,2}) \* \* \* \*$/)
+  if (hourly) return Number(hourly[1]) ? `Every hour at :${pad(Number(hourly[1]))}` : "Every hour"
+  const timed = cron.match(/^(\d{1,2}) (\d{1,2}) \* \* (\S+)$/)
+  const days = timed ? cronDays(timed[3]!) : undefined
+  if (!timed || !days?.length) return cron
+  const time = `${pad(Number(timed[2]))}:${pad(Number(timed[1]))}`
+  const key = days.join(",")
+  if (key === "0,1,2,3,4,5,6") return `Every day at ${time}`
+  if (key === "1,2,3,4,5") return `Weekdays at ${time}`
+  if (key === "0,6") return `Weekends at ${time}`
+  const names = [...days.filter((d) => d > 0), ...days.filter((d) => d === 0)].map((d) => DAY_NAMES[d]!)
+  return `${names.length > 2 ? names.map((n) => n.slice(0, 3)).join(", ") : names.join(" and ")} at ${time}`
+}
+
+export function upcomingRuns(cron: string, count: number): Date[] {
+  const job = new Cron(cron, { timezone: TIMEZONE, paused: true })
+  const runs = job.nextRuns(count)
+  job.stop()
+  return runs
 }
 
 export function nextRun(cron: string): Date | undefined {
