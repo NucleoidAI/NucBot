@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test"
-import { checkCron, parseWhen } from "./schedule.ts"
+import { checkCron, checkSchedule, parseWhen } from "./schedule.ts"
 
 describe("parseWhen", () => {
   const cases: [string, string, string][] = [
@@ -50,5 +50,24 @@ describe("checkCron", () => {
   test("rejects other field counts and invalid values", () => {
     expect(checkCron("0 0 9 * * 1-5")).toContain("five fields")
     expect(checkCron("0 9 * * 9")).toContain("Invalid")
+  })
+})
+
+describe("checkSchedule", () => {
+  const agents = ["nucbot-manager", "nucbot-docs"]
+  const raw = { id: 4, channel: "C0DEV", team: "T1", cron: "0 9 * * 1-5", label: "weekdays 09:00", text: "/standup", agent: "nucbot-manager", targets: ["U0AYSE", "U0AYSE"], createdBy: "U9", createdAt: 1, lastRunAt: 2 }
+
+  test("keeps what a schedule needs and drops its history", () => {
+    expect(checkSchedule(raw, agents)).toEqual({ channel: "C0DEV", team: "T1", cron: "0 9 * * 1-5", label: "weekdays 09:00", text: "/standup", agent: "nucbot-manager", repo: undefined, targets: ["U0AYSE"], createdBy: "U9", paused: undefined })
+    expect(checkSchedule({ ...raw, label: "", createdBy: undefined, paused: true }, agents)).toMatchObject({ label: "0 9 * * 1-5", createdBy: "admin", paused: true })
+  })
+
+  test("refuses what cannot run", () => {
+    expect(() => checkSchedule({ ...raw, channel: "general" }, agents)).toThrow("channel")
+    expect(() => checkSchedule({ ...raw, cron: "* * * * *" }, agents)).toThrow("15 minutes")
+    expect(() => checkSchedule({ ...raw, agent: "nucbot-coder" }, agents)).toThrow("cannot be scheduled")
+    expect(() => checkSchedule({ ...raw, text: " " }, agents)).toThrow("message")
+    expect(() => checkSchedule({ ...raw, targets: ["ayse"] }, agents)).toThrow("Slack users")
+    expect(() => checkSchedule({ ...raw, repo: "not a repo" }, agents)).toThrow("repository")
   })
 })

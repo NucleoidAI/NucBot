@@ -110,6 +110,8 @@ ssh -L 8787:127.0.0.1:8787 <vm>
 
 Then open `http://localhost:8787` and sign in with `NUCBOT_ADMIN_TOKEN` from `.env`. Run history is kept in `$NUCBOT_DATA_DIR/history.db`, readable by the service only. Channel names need the `channels:read` and `groups:read` scopes, and Team suggestions by email need `users:read.email` (in `deploy/slack-manifest.yml`; reinstall the Slack app after adding them); without them the page shows channel IDs.
 
+The Schedules and Hooks pages can export them as JSON and import them again, to move them to another NucBot in the same Slack workspace. Import also takes an older NucBot's `$NUCBOT_DATA_DIR/state.json` (schedules) or `hooks.json` (hooks) as they are. It adds what is not there yet and skips what is; imported hooks only react to what happens after the import.
+
 To work on the page locally, run it with demo data, without Slack or opencode:
 
 ```bash

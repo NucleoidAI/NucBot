@@ -221,6 +221,8 @@ const ICONS: Record<string, string> = {
   filter: "M4 5h16l-6.2 7.5V19l-3.6-1.8v-4.7z",
   send: "M21 3L10.5 13.5 M21 3l-6.5 18-4-7.5-7.5-4z",
   minus: "M7 12h10",
+  download: "M12 4v11 M7 10l5 5 5-5 M5 20h14",
+  upload: "M12 20V9 M7 14l5-5 5 5 M5 4h14",
 }
 
 function icon(name: string, size = 16): SVGElement {
@@ -423,6 +425,71 @@ function confirmDialog(title: string, text: string, confirmLabel: string, danger
     document.body.append(dialog)
     dialog.showModal()
   })
+}
+
+type ImportResult = { added: number; skipped: number; errors: string[] }
+
+async function exportFile(path: string, name: string) {
+  try {
+    const data = await api<unknown>(path)
+    const url = URL.createObjectURL(new Blob([JSON.stringify(data, null, 2)], { type: "application/json" }))
+    const link = h("a", { href: url, download: `nucbot-${name}-${new Date().toISOString().slice(0, 10)}.json` })
+    document.body.append(link)
+    link.click()
+    link.remove()
+    URL.revokeObjectURL(url)
+  } catch (err) {
+    if (!(err instanceof SignedOut)) toast(message(err), "bad")
+  }
+}
+
+function importFile(path: string, noun: string) {
+  const input = h("input", { type: "file", accept: "application/json,.json", hidden: true }) as HTMLInputElement
+  input.addEventListener("change", async () => {
+    const file = input.files?.[0]
+    input.remove()
+    if (!file) return
+    let data: unknown
+    try {
+      data = JSON.parse(await file.text())
+    } catch {
+      return toast(`${file.name} is not JSON`, "bad")
+    }
+    try {
+      const result = await api<ImportResult>(path, { method: "POST", json: data })
+      await show()
+      const summary = [`${plural(result.added, noun)} added`, result.skipped ? `${result.skipped} already here` : ""].filter(Boolean).join(", ")
+      if (!result.errors.length) return toast(summary)
+      importReport(summary, result.errors)
+    } catch (err) {
+      if (!(err instanceof SignedOut)) toast(message(err), "bad")
+    }
+  })
+  document.body.append(input)
+  input.click()
+}
+
+function importReport(summary: string, errors: string[]) {
+  const dialog = h("dialog", { class: "dialog" }) as HTMLDialogElement
+  const close = () => {
+    dialog.close()
+    dialog.remove()
+  }
+  append(dialog, [
+    h("h2", { class: "dialog__title" }, `${summary}; ${plural(errors.length, "item")} not imported`),
+    h("ul", { class: "dialog__list" }, errors.map((e) => h("li", {}, e))),
+    h("div", { class: "dialog__actions" }, button("OK", { kind: "primary", onClick: close })),
+  ])
+  dialog.addEventListener("close", () => dialog.remove())
+  document.body.append(dialog)
+  dialog.showModal()
+}
+
+function transferButtons(kind: "schedules" | "hooks", noun: string): HTMLElement[] {
+  return [
+    button("Export", { icon: "download", title: `Download every ${noun} as JSON`, onClick: () => void exportFile(`/api/${kind}/export`, kind) }),
+    button("Import", { icon: "upload", title: `Add ${noun}s from an export, or from another NucBot's ${kind === "hooks" ? "hooks.json" : "state.json"}`, onClick: () => importFile(`/api/${kind}/import`, noun) }),
+  ]
 }
 
 function drawer(title: string, sub: Child, body: HTMLElement, footer?: HTMLElement): { el: HTMLElement; close: () => void } {
@@ -965,7 +1032,7 @@ async function schedulesPage(): Promise<HTMLElement> {
   return h(
     "div",
     {},
-    pageHead("Schedules", `Commands that run at set times, in every channel. Times in ${state.timezone}.`, button("New schedule", { kind: "primary", icon: "plus", onClick: () => void scheduleDrawer() })),
+    pageHead("Schedules", `Commands that run at set times, in every channel. Times in ${state.timezone}.`, [...transferButtons("schedules", "schedule"), button("New schedule", { kind: "primary", icon: "plus", onClick: () => void scheduleDrawer() })]),
     panel(
       null,
       { flush: true },
@@ -1555,7 +1622,7 @@ async function hooksPage(): Promise<HTMLElement> {
   return h(
     "div",
     {},
-    pageHead("Hooks", "Post to Slack when something happens on GitHub or Linear. NucBot checks both every minute.", button("New hook", { kind: "primary", icon: "plus", onClick: () => hookDrawer(data) })),
+    pageHead("Hooks", "Post to Slack when something happens on GitHub or Linear. NucBot checks both every minute.", [...transferButtons("hooks", "hook"), button("New hook", { kind: "primary", icon: "plus", onClick: () => hookDrawer(data) })]),
     h(
       "div",
       { class: "sources" },

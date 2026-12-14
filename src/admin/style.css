@@ -283,7 +283,10 @@ textarea {
 }
 
 .page-head__actions {
+  display: flex;
   flex: none;
+  flex-wrap: wrap;
+  gap: 8px;
 }
 
 .crumb {
@@ -1990,6 +1993,19 @@ select.input {
 .dialog__text {
   margin-top: 8px;
   color: var(--ink-2);
+}
+
+.dialog__list {
+  max-height: 280px;
+  margin-top: 12px;
+  padding-left: 18px;
+  overflow: auto;
+  color: var(--ink-2);
+  font-size: 13px;
+}
+
+.dialog__list li + li {
+  margin-top: 6px;
 }
 
 .dialog__actions {

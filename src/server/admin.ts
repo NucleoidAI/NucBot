@@ -155,6 +155,18 @@ export function startAdmin({ bot, history, definitions, apply, pendingApply, lin
           return "error" in created ? fail(400, created.error) : json(created, 201)
         }),
       },
+      "/api/schedules/export": {
+        GET: guard(() => json(bot.exportSchedules())),
+      },
+      "/api/schedules/import": {
+        POST: guard(async (req) => {
+          try {
+            return json(bot.importSchedules(await req.json()))
+          } catch (err) {
+            return fail(400, err instanceof Error ? err.message : String(err))
+          }
+        }),
+      },
       "/api/schedules/:id": {
         DELETE: guard((req) => (bot.deleteSchedule(Number(req.params.id)) ? json({ ok: true }) : fail(404, "No such schedule"))),
       },
@@ -241,6 +253,18 @@ export function startAdmin({ bot, history, definitions, apply, pendingApply, lin
         POST: guard(async (req) => {
           try {
             return json(await hooks.create(await body(req)), 201)
+          } catch (err) {
+            return fail(400, err instanceof Error ? err.message : String(err))
+          }
+        }),
+      },
+      "/api/hooks/export": {
+        GET: guard(() => json(hooks.exportHooks())),
+      },
+      "/api/hooks/import": {
+        POST: guard(async (req) => {
+          try {
+            return json(await hooks.importHooks(await req.json()))
           } catch (err) {
             return fail(400, err instanceof Error ? err.message : String(err))
           }

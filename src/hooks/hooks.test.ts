@@ -238,3 +238,19 @@ test("a thread gets a nudge when its branch and pull request stay quiet", async 
     globalThis.fetch = realFetch
   }
 })
+
+test("hooks export without their history and import once, from an export or a raw hooks.json", async () => {
+  const bot: HookBot = { postMessage: async () => undefined, runHookAgent: async () => {}, channelHistory: async () => [] }
+  const make = () => new Hooks({ file: path.join(mkdtempSync(path.join(os.tmpdir(), "hooks-")), "hooks.json"), bot, github: new GitHubAccount({}), agents: AGENTS, env: {} })
+  const source = make()
+  await source.create(input())
+  await source.create(input({ name: "Off", enabled: false }))
+  const exported = source.exportHooks()
+  expect(exported.hooks[0]).toEqual({ name: "PR opened", enabled: true, event: "pr.opened", filter: { repos: [], drafts: false, status: "", team: "", hours: 24, days: 3 }, target: { kind: "issue-thread", channel: "C0DEV" }, action: { kind: "template", text: "{pr.author} opened {pr.link}.", agent: "" } })
+
+  const target = make()
+  expect(await target.importHooks(JSON.parse(JSON.stringify(exported)))).toEqual({ added: 2, skipped: 0, errors: [] })
+  expect(target.list().map((h) => [h.name, h.enabled, h.fired])).toEqual([["PR opened", true, 0], ["Off", false, 0]])
+  expect(await target.importHooks({ nextId: 9, hooks: [...source.list(), input({ name: "Bad", event: "nope" })], log: [] })).toEqual({ added: 0, skipped: 2, errors: ["Bad: Pick what the hook waits for"] })
+  await expect(target.importHooks({ schedules: [] })).rejects.toThrow("no hooks")
+})

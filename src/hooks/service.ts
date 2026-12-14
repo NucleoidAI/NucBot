@@ -6,7 +6,7 @@ import type { Team } from "../server/team.ts"
 import { EVENTS, eventInfo, render, SAMPLE_VARS, type HookEvent } from "./catalog.ts"
 import { emojiViews, unknownEmoji, unknownEmojiMessage, type CustomEmoji, type EmojiView } from "./emoji.ts"
 import { accountOwners, isoMinute, issueActivity, prEvents, searchPullRequests, waitingEvent } from "./github.ts"
-import { checkHook, matches, type Hook } from "./hook.ts"
+import { checkHook, matches, type Hook, type HookInput } from "./hook.ts"
 import { idleEvent, idleIssues, issueByIdentifier, issueEvents, issueVars, recentIssues } from "./linear.ts"
 import { noteSaid, observe, prune, pruneSaid, stalledEvent, stalledKey, type Said, type SlackMessage, type ThreadRef } from "./threads.ts"
 
@@ -28,6 +28,18 @@ export type LogEntry = {
   detail?: string
   channel?: string
   threadTs?: string
+}
+
+export type ImportResult = { added: number; skipped: number; errors: string[] }
+
+export function importItems(input: unknown, key: string): unknown[] {
+  const list = Array.isArray(input) ? input : (input as Record<string, unknown> | null)?.[key]
+  if (!Array.isArray(list)) throw new Error(`This file has no ${key}`)
+  return list
+}
+
+function hookInput({ name, enabled, event, filter, target, action }: HookInput): HookInput {
+  return { name, enabled, event, filter, target, action }
 }
 
 export type SourceStatus = { enabled: boolean; at?: number; error?: string; note?: string }
@@ -133,6 +145,33 @@ export class Hooks {
     if (wasOff && hook.enabled) hook.createdAt = Date.now()
     this.save()
     return { ...hook }
+  }
+
+  exportHooks(): { hooks: HookInput[] } {
+    return { hooks: this.state.hooks.map(hookInput) }
+  }
+
+  async importHooks(input: unknown): Promise<ImportResult> {
+    const items = importItems(input, "hooks")
+    const result: ImportResult = { added: 0, skipped: 0, errors: [] }
+    const shape = (h: HookInput) => JSON.stringify({ ...hookInput(h), enabled: true })
+    for (const [index, item] of items.entries()) {
+      const label = typeof (item as { name?: unknown })?.name === "string" ? (item as { name: string }).name : `#${index + 1}`
+      try {
+        const checked = checkHook(item, this.options.agents)
+        if (this.state.hooks.some((h) => shape(h) === shape(checked))) {
+          result.skipped++
+          continue
+        }
+        await this.checkEmoji(checked.action.text)
+        this.state.hooks.push({ ...checked, id: this.state.nextId++, createdAt: Date.now(), fired: 0 })
+        result.added++
+      } catch (err) {
+        result.errors.push(`${label}: ${err instanceof Error ? err.message : String(err)}`)
+      }
+    }
+    if (result.added) this.save()
+    return result
   }
 
   remove(id: number): boolean {

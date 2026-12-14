@@ -1,4 +1,5 @@
 import { Cron } from "croner"
+import type { Schedule } from "../server/store.ts"
 
 export const TIMEZONE = process.env.NUCBOT_TZ || "Europe/Istanbul"
 const MIN_INTERVAL_MS = 15 * 60 * 1000
@@ -77,6 +78,38 @@ export function checkCron(cron: string): string | undefined {
     if (runs[i]!.getTime() - runs[i - 1]!.getTime() < MIN_INTERVAL_MS) return "Schedules may run at most every 15 minutes."
   }
   return undefined
+}
+
+export type ScheduleInput = Omit<Schedule, "id" | "createdAt" | "lastRunAt">
+
+export function checkSchedule(input: unknown, agents: string[]): ScheduleInput {
+  const u = (input ?? {}) as Record<string, unknown>
+  const channel = typeof u.channel === "string" ? u.channel : ""
+  if (!/^[CGD][A-Z0-9]{2,20}$/.test(channel)) throw new Error("No Slack channel")
+  const cron = typeof u.cron === "string" ? u.cron.trim() : ""
+  const error = checkCron(cron)
+  if (error) throw new Error(error)
+  const text = typeof u.text === "string" ? u.text.trim() : ""
+  if (!text) throw new Error("No message to run")
+  if (text.length > 4000) throw new Error("The message is over 4,000 characters")
+  const agent = typeof u.agent === "string" ? u.agent : ""
+  if (!agents.includes(agent)) throw new Error(`The agent \`${agent}\` cannot be scheduled`)
+  const targets = Array.isArray(u.targets) ? u.targets : []
+  if (!targets.every((t) => typeof t === "string" && /^[UW][A-Z0-9]{2,20}$/.test(t))) throw new Error("The people to send it to are not Slack users")
+  const repo = typeof u.repo === "string" && u.repo ? u.repo : undefined
+  if (repo && !/^[\w.-]+\/[\w.-]+$/.test(repo)) throw new Error(`"${repo}" is not a repository`)
+  return {
+    channel,
+    team: typeof u.team === "string" && u.team ? u.team : undefined,
+    cron,
+    label: typeof u.label === "string" && u.label.trim() ? u.label.trim() : cron,
+    text,
+    agent,
+    repo,
+    targets: [...new Set(targets as string[])],
+    createdBy: typeof u.createdBy === "string" && u.createdBy ? u.createdBy : "admin",
+    paused: u.paused === true ? true : undefined,
+  }
 }
 
 export function parseWhen(input: string): When | { error: string } {

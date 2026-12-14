@@ -1,4 +1,4 @@
-import { App, LogLevel } from "@slack/bolt"
+import { App, LogLevel, type types } from "@slack/bolt"
 import { Cron } from "croner"
 import type { WebClient } from "@slack/web-api"
 import type { Command, OpencodeClient } from "@opencode-ai/sdk/v2"
@@ -10,7 +10,8 @@ import type { History } from "../server/history.ts"
 import type { Schedule, Store } from "../server/store.ts"
 import type { SlackPerson, Team } from "../server/team.ts"
 import type { SlackMessage } from "../hooks/threads.ts"
-import { formatTime, nextRun, parseWhen, TIMEZONE } from "./schedule.ts"
+import { importItems, type ImportResult } from "../hooks/service.ts"
+import { checkSchedule, formatTime, nextRun, parseWhen, TIMEZONE, type ScheduleInput } from "./schedule.ts"
 
 export type SlackBotOptions = {
   botToken: string
@@ -119,15 +120,33 @@ function stepLabel(step: ToolStep): string {
   return text ? `${name}: \`${text.replace(/`/g, "'")}\`` : name
 }
 
-function summarize(result: TurnResult, steps: number): string {
+function elapsed(seconds: number): string {
+  if (seconds < 60) return `${seconds}s`
+  const m = Math.floor(seconds / 60)
+  if (m < 60) return seconds % 60 ? `${m}m ${seconds % 60}s` : `${m}m`
+  return m % 60 ? `${Math.floor(m / 60)}h ${m % 60}m` : `${Math.floor(m / 60)}h`
+}
+
+function price(cost: number): string {
+  return cost < 0.01 ? "<$0.01" : `$${cost.toFixed(2)}`
+}
+
+function footnote(text: string): { text: string; blocks: types.KnownBlock[] } {
+  return { text, blocks: [{ type: "context", elements: [{ type: "mrkdwn", text }] }] }
+}
+
+function summarize(result: TurnResult, steps: number, agent: string, repo?: string) {
+  const icon = result.error ? ":x:" : result.aborted ? ":black_square_for_stop:" : ":white_check_mark:"
   const parts = [
+    `*${agentName(agent)}*`,
+    repo ? `\`${repo}\`` : "",
+    elapsed(result.seconds),
+    steps ? `${steps} ${steps === 1 ? "step" : "steps"}` : "",
+    result.tokens.input ? `${Math.round(result.tokens.input / 1000)}k tokens` : "",
+    result.cost > 0 ? price(result.cost) : "",
     result.modelID ?? "",
-    steps ? `${steps} steps` : "",
-    result.tokens.input ? `${Math.round(result.tokens.input / 1000)}k context` : "",
-    `${result.seconds}s`,
-    result.cost > 0 ? `$${result.cost.toFixed(4)}` : "",
   ]
-  return parts.filter(Boolean).join(" · ")
+  return footnote(`${icon}  ${parts.filter(Boolean).join("  ·  ")}`)
 }
 
 function longTime(ms: number): string {
@@ -500,6 +519,36 @@ export class SlackBot {
     return schedule
   }
 
+  exportSchedules(): { schedules: ScheduleInput[] } {
+    return { schedules: this.options.store.schedules().map(({ id, createdAt, lastRunAt, ...rest }) => rest) }
+  }
+
+  importSchedules(input: unknown): ImportResult {
+    const { store } = this.options
+    const items = importItems(input, "schedules")
+    const agents = Object.values(SLACK_AGENTS).filter((a) => a !== CODER)
+    const shape = (s: ScheduleInput) => JSON.stringify([s.channel, s.cron, s.text, [...s.targets].sort()])
+    const seen = new Set(store.schedules().map(shape))
+    const result: ImportResult = { added: 0, skipped: 0, errors: [] }
+    for (const [index, item] of items.entries()) {
+      const text = (item as { text?: unknown })?.text
+      const label = typeof text === "string" && text ? `“${text.slice(0, 60)}”` : `#${index + 1}`
+      try {
+        const checked = checkSchedule(item, agents)
+        if (seen.has(shape(checked))) {
+          result.skipped++
+          continue
+        }
+        seen.add(shape(checked))
+        this.register(store.addSchedule({ ...checked, createdAt: Date.now() }))
+        result.added++
+      } catch (err) {
+        result.errors.push(`${label}: ${err instanceof Error ? err.message : String(err)}`)
+      }
+    }
+    return result
+  }
+
   setSchedulePaused(id: number, paused: boolean): boolean {
     if (!this.options.store.schedules().some((s) => s.id === id)) return false
     this.options.store.updateSchedule(id, { paused })
@@ -719,11 +768,11 @@ export class SlackBot {
     command?: { name: string; arguments: string },
   ) {
     const slack = this.client
-    const where = ` · ${agentName(agent)}` + (repo ? ` · \`${repo}\`` : "")
+    const where = `*${agentName(agent)}*` + (repo ? `  ·  \`${repo}\`` : "")
     const status = await slack.chat.postMessage({
       channel: msg.channel,
       thread_ts: msg.threadTs,
-      text: `⏳ Looking…${where}`,
+      ...footnote(`:hourglass_flowing_sand:  ${where}  ·  Looking…`),
     })
 
     const done: string[] = []
@@ -731,8 +780,8 @@ export class SlackBot {
     let statusTimer: ReturnType<typeof setTimeout> | undefined
     let statusDirty = false
     const renderStatus = () => {
-      const lines = [`⏳ ${current || "Thinking…"}${where}`, ...done.slice(-4).map((l) => `✓ ${l}`)]
-      return lines.join("\n")
+      const lines = [`:hourglass_flowing_sand:  ${where}  ·  ${current || "Thinking…"}`, ...done.slice(-4).map((l) => `✓ ${l}`)]
+      return footnote(lines.join("\n"))
     }
     const scheduleStatus = () => {
       statusDirty = true
@@ -741,7 +790,7 @@ export class SlackBot {
         statusTimer = undefined
         if (!statusDirty) return
         statusDirty = false
-        slack.chat.update({ channel: msg.channel, ts: status.ts!, text: renderStatus() }).catch(() => {})
+        slack.chat.update({ channel: msg.channel, ts: status.ts!, ...renderStatus() }).catch(() => {})
       }, 1500)
     }
 
@@ -831,7 +880,7 @@ export class SlackBot {
       })
 
     await streamChain
-    const summary = summarize(result, done.length)
+    const summary = summarize(result, done.length, agent, repo)
     if (streamer && !streamFailed) {
       await streamer.stop().catch(() => {
         streamFailed = true
@@ -847,8 +896,7 @@ export class SlackBot {
     else if (!result.text && !streamed) await this.reply(msg, "I could not produce an answer.")
 
     if (status.ts) {
-      const icon = result.error ? "✘" : result.aborted ? "⏹" : "✔"
-      await slack.chat.update({ channel: msg.channel, ts: status.ts, text: `${icon} ${summary}${where}` }).catch(() => {})
+      await slack.chat.update({ channel: msg.channel, ts: status.ts, ...summary }).catch(() => {})
     }
   }
 }
