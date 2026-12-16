@@ -124,6 +124,7 @@ $GH_ENV
 UMask=0022
 Restart=always
 RestartSec=5
+OOMPolicy=continue
 PrivateTmp=true
 ProtectSystem=full
 

@@ -52,7 +52,7 @@ function agentEnv(): NodeJS.ProcessEnv {
     OPENCODE_DISABLE_EXTERNAL_SKILLS: "1",
     OPENCODE_DISABLE_AUTOUPDATE: "1",
   }
-  for (const key of [...PROVIDER_KEYS, "OPENROUTER_BASE_URL", "TZ", "TMPDIR"]) if (process.env[key]) env[key] = process.env[key]
+  for (const key of [...PROVIDER_KEYS, "OPENROUTER_BASE_URL", "TZ", "TMPDIR", "NODE_OPTIONS"]) if (process.env[key]) env[key] = process.env[key]
   if (!PROVIDER_KEYS.some((key) => env[key])) throw new Error(`Set ${PROVIDER_KEYS.join(" or ")} in .env`)
   return env
 }
