@@ -29,7 +29,7 @@ const LINEAR_MCP_URL = "https://mcp.linear.app/mcp"
 
 export type RemoteMcp = { url: string; token: string }
 
-export function engineConfig(env: NodeJS.ProcessEnv = process.env, granola?: RemoteMcp): string {
+export function engineConfig(env: NodeJS.ProcessEnv = process.env, granola?: RemoteMcp, slack?: RemoteMcp): string {
   const config = JSON.parse(CONFIG)
   const model = defaultModel(env)
   const providerID = model.slice(0, model.indexOf("/"))
@@ -55,6 +55,13 @@ export function engineConfig(env: NodeJS.ProcessEnv = process.env, granola?: Rem
     }
     config.permission = { ...config.permission, "granola_*": "deny" }
   }
+  if (slack) {
+    config.mcp = {
+      ...config.mcp,
+      slack: { type: "remote", url: slack.url, oauth: false, headers: { Authorization: `Bearer ${slack.token}` } },
+    }
+    config.permission = { ...config.permission, "slack_*": "deny" }
+  }
   return JSON.stringify(config)
 }
 
@@ -68,6 +75,7 @@ export type EngineOptions = {
   gid?: number
   configDir?: string
   granola?: RemoteMcp
+  slack?: RemoteMcp
 }
 
 function isRealBinary(file: string): boolean {
@@ -136,7 +144,7 @@ export class Engine {
     if (!existsSync(bin)) throw new EngineNotFound(bin)
     const proc = spawn(bin, ["serve", "--hostname=127.0.0.1", "--port=0"], {
       cwd: this.directory,
-      env: { ...(this.options.env ?? process.env), OPENCODE_CONFIG_DIR: this.options.configDir ?? CONFIG_DIR, OPENCODE_CONFIG_CONTENT: engineConfig(process.env, this.options.granola) },
+      env: { ...(this.options.env ?? process.env), OPENCODE_CONFIG_DIR: this.options.configDir ?? CONFIG_DIR, OPENCODE_CONFIG_CONTENT: engineConfig(process.env, this.options.granola, this.options.slack) },
       stdio: ["pipe", "pipe", "pipe"],
       ...(this.options.uid !== undefined ? { uid: this.options.uid } : {}),
       ...(this.options.gid !== undefined ? { gid: this.options.gid } : {}),

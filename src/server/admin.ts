@@ -7,6 +7,7 @@ import { BUILTIN_TOOLS } from "./agents.ts"
 import type { DefinitionStore, Kind } from "./definitions.ts"
 import type { History, RunStatus } from "./history.ts"
 import { GRANOLA_TOOLS } from "../granola/mcp.ts"
+import { SLACK_TOOLS } from "../slack/tools.ts"
 import type { LinearTool } from "./linear.ts"
 import { suggestLinks, type LinearUser, type Team } from "./team.ts"
 import { EVENTS } from "../hooks/catalog.ts"
@@ -25,6 +26,7 @@ export type AdminOptions = {
   pendingApply: () => boolean
   linearTools: () => Promise<LinearTool[]>
   granola: boolean
+  slackTools?: boolean
   models: () => Promise<ModelInfo[]>
   team: Team
   linearUsers: () => Promise<LinearUser[]>
@@ -58,7 +60,7 @@ function definitionKind(value: string | undefined): Kind | undefined {
   return value === "agent" || value === "command" ? value : undefined
 }
 
-export function startAdmin({ bot, history, definitions, apply, pendingApply, linearTools, granola, models, team, linearUsers, hooks, hookAgents, token, host, port }: AdminOptions) {
+export function startAdmin({ bot, history, definitions, apply, pendingApply, linearTools, granola, slackTools, models, team, linearUsers, hooks, hookAgents, token, host, port }: AdminOptions) {
   const slackAgents = Object.entries(SLACK_AGENTS).map(([name, id]) => ({ id, name }))
   const expected = digest(token)
   const session = digest(`session:${token}`).toString("hex")
@@ -322,7 +324,7 @@ export function startAdmin({ bot, history, definitions, apply, pendingApply, lin
             stats[row.agent]!.cost += row.cost
           }
           const [linear, available] = await Promise.all([linearTools().catch(() => [] as LinearTool[]), models().catch(() => [] as ModelInfo[])])
-          return json({ ...defs, usage: stats, builtinTools: BUILTIN_TOOLS, linearTools: linear, granolaTools: GRANOLA_TOOLS, granolaEnabled: granola, models: available, defaultModel: defaultModel(), pendingApply: pendingApply() })
+          return json({ ...defs, usage: stats, builtinTools: BUILTIN_TOOLS, linearTools: linear, granolaTools: GRANOLA_TOOLS, granolaEnabled: granola, slackTools: SLACK_TOOLS, slackEnabled: Boolean(slackTools), models: available, defaultModel: defaultModel(), pendingApply: pendingApply() })
         }),
       },
       "/api/definitions/:kind/:name": {

@@ -34,6 +34,7 @@ export type AgentInfo = {
   bash: Rules
   linear: { rest: Action; rules: Rules }
   granola: { rest: Action; rules: Rules }
+  slack: { rest: Action; rules: Rules }
   skills: Rules
   commands: { name: string; description: string }[]
 }
@@ -53,6 +54,7 @@ export type AgentUpdate = {
   bash: Rules
   linear: { rest: Action; rules: Rules }
   granola: { rest: Action; rules: Rules }
+  slack: { rest: Action; rules: Rules }
   skills: Rules
 }
 
@@ -75,7 +77,7 @@ async function markdownFiles(dir: string): Promise<string[]> {
   return entries.filter((f) => f.endsWith(".md")).sort()
 }
 
-const SERVERS = { linear: { label: "Linear", rest: "ask" }, granola: { label: "Granola", rest: "deny" } } as const
+const SERVERS = { linear: { label: "Linear", rest: "ask" }, granola: { label: "Granola", rest: "deny" }, slack: { label: "Slack", rest: "deny" } } as const
 type Server = keyof typeof SERVERS
 const isServerKey = (k: string) => Object.keys(SERVERS).some((s) => k.startsWith(`${s}_`))
 
@@ -105,6 +107,7 @@ export function parseAgent(id: string, text: string, slackAgents: Record<string,
     bash: rules(permission.bash),
     linear: serverRules(permission, "linear"),
     granola: serverRules(permission, "granola"),
+    slack: serverRules(permission, "slack"),
     skills: rules(permission.skill),
     commands: commands.filter((c) => c.agent === id).map((c) => ({ name: c.name, description: c.description })),
   }
@@ -155,7 +158,7 @@ function checkRules(value: unknown, label: string, pattern: RegExp): Rules {
 
 function checkServer(value: unknown, server: Server): { rest: Action; rules: Rules } {
   const { label, rest } = SERVERS[server]
-  if (value === undefined && server === "granola") return { rest, rules: [] }
+  if (value === undefined && server !== "linear") return { rest, rules: [] }
   const input = (value ?? {}) as Record<string, unknown>
   if (!isAction(input.rest)) throw new Error(`${label}: pick allow, ask or deny for the tools not listed`)
   const rules = checkRules(input.rules, label, /^[a-z0-9_*]+$/)
@@ -193,6 +196,7 @@ export function checkAgentUpdate(input: unknown): AgentUpdate {
     bash: checkRules(u.bash, "Shell rules", /^[^\n\r]+$/),
     linear: checkServer(u.linear, "linear"),
     granola: checkServer(u.granola, "granola"),
+    slack: checkServer(u.slack, "slack"),
     skills: checkRules(u.skills, "Skills", /^[a-z0-9_*-]+$/),
   }
 }

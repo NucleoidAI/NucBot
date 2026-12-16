@@ -143,9 +143,11 @@ Both are kept in `$NUCBOT_DATA_DIR/team.json`, readable by the service only.
 
 A hook posts to Slack when something happens on GitHub or Linear, for example "when a pull request is opened, tell the issue's thread who opened it". The server checks GitHub and Linear every minute, so it needs no public address; a message arrives within about a minute.
 
-- **When**: on GitHub, a pull request is opened, merged or closed, a review is requested, it is approved or changes are asked for, or its checks fail or pass. On Linear, an issue is created, changes status, is assigned or gets a comment. Timed: a pull request has waited N hours for a review, or an issue has sat in a status for N days. Filters narrow them down by repository, Linear team or status.
+- **When**: on GitHub, a pull request is opened, merged or closed, a review is requested, it is approved or changes are asked for, or its checks fail or pass. On Linear, an issue is created, changes status, is assigned or gets a comment. Timed: a pull request has waited N hours for a review, an issue has sat in a status for N days, or a card in progress has gone quiet: no change or comment in Linear, no message in its thread and no commit or pull request update for N working hours, with Saturdays and Sundays (in `NUCBOT_TZ`) not counted and nothing posted on them. Cards assigned to NucBot are left out; after a nudge, the card is nudged again only after another N quiet working hours. Filters narrow them down by repository, Linear team or status.
 - **Where**: the issue's Slack thread, or a channel. An issue's thread is the thread under the message Linear's Slack integration posts about it (for example in `#dev` when it moves to In Progress); failing that, the last thread that mentioned it. NucBot learns these from the channels it is in, so invite it to the channel Linear posts in; when a hook needs a thread it has not seen, it looks back 30 days in the hook's fallback channel. A pull request finds its issue from its branch name (`gre-123-…`), title or description. With no thread, the hook posts in its fallback channel, or skips if it has none.
 - **What**: a fixed message with fields such as `{pr.link}`, `{issue.link}` or `{issue.assignee}` (shown as a Slack mention for people linked on the Team page), or a prompt for the manager or docs agent, which gets the details of the event and answers in the thread like a normal run.
+
+When a pull request that is not a draft opens for a card, NucBot moves the card to In Review, unless it is already there, further along the board, done or canceled.
 
 Messages can use Slack emoji, the workspace's own included: the editor previews them and refuses a name Slack does not know. Custom emoji need the `emoji:read` scope; without it the preview shows them as `:name:` and does not check them. Watching channels needs the `channels:history` and `groups:history` scopes and the `message.channels` and `message.groups` events (in `deploy/slack-manifest.yml`; reinstall the Slack app after adding them). Repositories are those of `NUCBOT_GITHUB_OWNERS`, or every account and organization NucBot's GitHub account belongs to. Hooks, the threads NucBot knows and the last 200 deliveries are kept in `$NUCBOT_DATA_DIR/hooks.json`, readable by the service only. The first check only takes note of where things stand, so turning NucBot on does not post about the past; after a restart it catches up on up to 6 hours.
 
@@ -252,6 +254,12 @@ GRANOLA_FOLDERS=Standups, Customer calls
 | Read meeting summaries        | denied              | allowed   | denied  | allowed |
 
 The rules live in the `granola_*` entries of each file in `engine/agent/` and on the Granola panel of each agent in the admin UI. An agent with no `granola_*` entry is denied.
+
+## Slack
+
+The manager can read Slack: list the channels NucBot can see, read a channel's recent messages and read a thread, by link or timestamp. It cannot read direct messages and posts only its reply. Reading a public channel NucBot is not in joins it first, which needs the `channels:join` scope (in `deploy/slack-manifest.yml`; reinstall the Slack app after adding it); a private channel needs someone to invite NucBot. Anyone who talks to the manager can ask it about any channel NucBot can see; it is told not to repeat a private channel's messages to someone outside it.
+
+The service serves these tools on `127.0.0.1` with a token made at each start, like Granola. The rules live in the `slack_*` entries of each file in `engine/agent/` and on the Slack panel of each agent in the admin UI; only `manager` allows them, and an agent with no `slack_*` entry is denied.
 
 ## Sync: GitHub → GitLab
 

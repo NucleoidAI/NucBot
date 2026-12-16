@@ -72,13 +72,14 @@ type AgentInfo = {
   bash: Rules
   linear: { rest: Action; rules: Rules }
   granola: { rest: Action; rules: Rules }
+  slack: { rest: Action; rules: Rules }
   skills: Rules
   commands: { name: string; description: string }[]
 }
 
 type CommandInfo = { name: string; description: string; agent?: string; template: string }
 type LinearTool = { name: string; title: string; description: string; access: "read" | "write" | "destructive" }
-type McpServer = "linear" | "granola"
+type McpServer = "linear" | "granola" | "slack"
 type EditState = { edited: boolean; repoChanged: boolean }
 type ModelInfo = { id: string; provider: string; name: string; input?: number; output?: number; context?: number }
 
@@ -92,6 +93,8 @@ type Definitions = {
   linearTools: LinearTool[]
   granolaTools: LinearTool[]
   granolaEnabled: boolean
+  slackTools: LinearTool[]
+  slackEnabled: boolean
   models: ModelInfo[]
   defaultModel: string
   pendingApply: boolean
@@ -1784,6 +1787,7 @@ const EVENT_LOOK: Record<string, [string, string]> = {
   "pr.waiting": ["clock", "amber"],
   "issue.idle": ["hourglass", "amber"],
   "thread.stalled": ["threadClock", "amber"],
+  "card.quiet": ["hourglass", "amber"],
 }
 
 function iconBadge(name: string, tone: string, size = 16): HTMLElement {
@@ -1805,6 +1809,7 @@ function hookTrigger(data: HooksData, hook: Hook): { title: string; detail: stri
   if (hook.event === "issue.status" && hook.filter.status) title = `Issue moves to ${hook.filter.status}`
   if (hook.event === "issue.idle") title = `Issue sits in ${hook.filter.status} for ${plural(hook.filter.days, "day")}`
   if (hook.event === "pr.waiting") title = `Pull request waits ${plural(hook.filter.hours, "hour")} for a review`
+  if (hook.event === "card.quiet") title = `Card sits in ${hook.filter.status || "In Progress"} with no activity for ${plural(hook.filter.hours, "working hour")}`
   if (hook.event === "thread.stalled") title = `No branch or PR activity ${plural(hook.filter.hours, "hour")} after a thread message`
   const detail: string[] = []
   if (info?.filters.includes("repos")) detail.push(hook.filter.repos.length ? hook.filter.repos.join(", ") : "Every repository")
@@ -2221,7 +2226,7 @@ function hookDrawer(data: HooksData, existing?: Hook, preset: Partial<Hook> = {}
     const i = info()
     for (const [k, el] of Object.entries(fields)) el.hidden = !i.filters.includes(k)
     filterBox.hidden = !i.filters.length
-    statusHint.textContent = draft.event === "issue.idle" ? "The status to watch, as Linear names it." : "Only when it moves to this status, as Linear names it. Empty means any change."
+    statusHint.textContent = draft.event === "issue.idle" || draft.event === "card.quiet" ? "The status to watch, as Linear names it." : "Only when it moves to this status, as Linear names it. Empty means any change."
     renderChips()
     renderPreview()
   }
@@ -2372,6 +2377,7 @@ async function agentsPage(): Promise<HTMLElement> {
           const edit = defs.edits[`agent:${a.id}`]
           const linear = allowed(a, "linear", defs.linearTools)
           const granola = defs.granolaEnabled ? allowed(a, "granola", defs.granolaTools) : 0
+          const slack = defs.slackEnabled ? allowed(a, "slack", defs.slackTools) : 0
           return h(
             "a",
             { class: "agent-card", href: `#agents/${encodeURIComponent(a.id)}` },
@@ -2383,7 +2389,7 @@ async function agentsPage(): Promise<HTMLElement> {
               fact("Used in", a.slackName ? `Slack · @nucbot ${a.slackName}` : "Terminal"),
               fact("Model", modelLabel(defs, a.model)),
               fact("Last 30 days", `${plural(usage.runs, "run")} · ${money(usage.cost)}`),
-              fact("Can use", [plural(linear, "Linear tool"), granola ? plural(granola, "Granola tool") : "", plural(a.commands.length, "command")].filter(Boolean).join(" · ")),
+              fact("Can use", [plural(linear, "Linear tool"), granola ? plural(granola, "Granola tool") : "", slack ? plural(slack, "Slack tool") : "", plural(a.commands.length, "command")].filter(Boolean).join(" · ")),
             ),
             h("span", { class: "agent-card__cta" }, "Edit agent", icon("back", 14)),
           )
@@ -2443,6 +2449,7 @@ async function agentPage(id: string) {
     bash: agent.bash.map(([k, v]) => [k, v]),
     linear: { rest: agent.linear.rest, rules: agent.linear.rules.map(([k, v]) => [k, v]) },
     granola: { rest: agent.granola.rest, rules: agent.granola.rules.map(([k, v]) => [k, v]) },
+    slack: { rest: agent.slack.rest, rules: agent.slack.rules.map(([k, v]) => [k, v]) },
     skills: agent.skills.map(([k, v]) => [k, v]),
   }
   const draft: Draft = structuredClone(initial)
@@ -2491,6 +2498,7 @@ async function agentPage(id: string) {
     ["tools", "Tools"],
     ["linear", "Linear"],
     ["granola", "Granola"],
+    ["slack", "Slack"],
     ["shell", "Shell rules"],
     ["skills", "Skills"],
     ["commands", "Commands"],
@@ -2529,6 +2537,7 @@ async function agentPage(id: string) {
         toolsSection(defs.builtinTools, draft, changed),
         mcpSection("linear", defs.linearTools, draft, changed),
         mcpSection("granola", defs.granolaTools, draft, changed, defs.granolaEnabled),
+        mcpSection("slack", defs.slackTools, draft, changed, defs.slackEnabled),
         shellSection(draft, changed),
         skillsSection(defs.skills.map((s) => s.name), draft, changed),
         commandsSection(defs, agent),
@@ -2820,6 +2829,11 @@ const MCP_SECTION: Record<McpServer, { label: string; off: string; note: string 
     label: "Granola",
     off: "Granola is off on this server: set GRANOLA_FOLDERS and run bun run granola:login. These rules apply once it is on.",
     note: "Which Granola tools this agent can call. They only read meetings in the folders set in GRANOLA_FOLDERS.",
+  },
+  slack: {
+    label: "Slack",
+    off: "The Slack tools start with the bot. These rules apply once it is connected.",
+    note: "Which Slack tools this agent can call. They read channels and threads NucBot can see, never direct messages. Anyone who talks to the agent can ask it to read them.",
   },
 }
 

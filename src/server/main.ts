@@ -5,6 +5,8 @@ import path from "node:path"
 import { CONFIG_DIR, Engine, PROVIDER_KEYS, ROOT } from "../engine.ts"
 import { GitHubAccount } from "../github/account.ts"
 import { startGranola } from "../granola/mcp.ts"
+import { startSlackTools } from "../slack/tools.ts"
+import { TIMEZONE } from "../slack/schedule.ts"
 import { SLACK_AGENTS, SlackBot } from "../slack/bot.ts"
 import { startAdmin, type ApplyResult } from "./admin.ts"
 import { coderEnv } from "./coder.ts"
@@ -100,7 +102,10 @@ async function main() {
       .catch((err: unknown) => console.warn(`Granola: ${err instanceof Error ? err.message : err}`))
   const mcp = granola ? { url: granola.url, token: granola.token } : undefined
 
-  const engine = new Engine(workspaces, { env, uid, gid, configDir: definitions.liveDir, granola: mcp })
+  const slackTools = startSlackTools(botToken, TIMEZONE)
+  const slackMcp = slackTools ? { url: slackTools.url, token: slackTools.token } : undefined
+
+  const engine = new Engine(workspaces, { env, uid, gid, configDir: definitions.liveDir, granola: mcp, slack: slackMcp })
   await engine.start()
 
   let coderEngine: Engine | undefined
@@ -197,6 +202,7 @@ async function main() {
       pendingApply: () => pendingApply,
       linearTools: () => linearTools(),
       granola: granola !== undefined,
+      slackTools: slackTools !== undefined,
       models: () => engine.models(),
       team,
       linearUsers: () => linearUsers(),
@@ -222,6 +228,7 @@ async function main() {
     coderEngine?.stop()
     history.close()
     granola?.stop()
+    slackTools?.stop()
     process.exit(0)
   }
   process.on("SIGTERM", shutdown)

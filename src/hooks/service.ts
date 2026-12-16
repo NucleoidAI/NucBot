@@ -7,7 +7,9 @@ import { EVENTS, eventInfo, render, SAMPLE_VARS, type HookEvent } from "./catalo
 import { emojiViews, unknownEmoji, unknownEmojiMessage, type CustomEmoji, type EmojiView } from "./emoji.ts"
 import { accountOwners, isoMinute, issueActivity, prEvents, searchPullRequests, waitingEvent } from "./github.ts"
 import { checkHook, matches, type Hook, type HookInput } from "./hook.ts"
-import { idleEvent, idleIssues, issueByIdentifier, issueEvents, issueVars, recentIssues } from "./linear.ts"
+import { cardsIn, idleEvent, idleIssues, issueByIdentifier, issueEvents, issueVars, moveToState, recentIssues } from "./linear.ts"
+import { isWeekend, latest, quietEvent, workingMs } from "./quiet.ts"
+import { TIMEZONE } from "../slack/schedule.ts"
 import { noteSaid, observe, prune, pruneSaid, stalledEvent, stalledKey, type Said, type SlackMessage, type ThreadRef } from "./threads.ts"
 
 export type HookBot = {
@@ -53,12 +55,15 @@ type State = {
   ci: Record<string, string>
   cursors: { github?: number; linear?: number }
   log: LogEntry[]
+  nudged: Record<string, number>
 }
 
 const OVERLAP_MS = 2 * 60_000
 const MAX_CATCH_UP_MS = 6 * 60 * 60_000
 const FIRED_TTL_MS = 30 * 24 * 60 * 60_000
 const SEARCH_TTL_MS = 10 * 60_000
+const REVIEW_STATE = "In Review"
+const QUIET_STATE = "In Progress"
 
 export type HooksOptions = {
   file: string
@@ -96,7 +101,7 @@ export class Hooks {
   readonly status: { github: SourceStatus; linear: SourceStatus } = { github: { enabled: false }, linear: { enabled: false } }
 
   constructor(private readonly options: HooksOptions) {
-    this.state = { nextId: 1, hooks: [], threads: {}, said: {}, fired: {}, ci: {}, cursors: {}, log: [] }
+    this.state = { nextId: 1, hooks: [], threads: {}, said: {}, fired: {}, ci: {}, cursors: {}, log: [], nudged: {} }
     if (existsSync(options.file)) Object.assign(this.state, JSON.parse(readFileSync(options.file, "utf8")) as Partial<State>)
   }
 
@@ -265,6 +270,7 @@ export class Hooks {
       this.state.cursors.github = now
       this.status.github = { enabled: true, at: now, note: owners.join(", ") }
       await this.dispatch(events)
+      await this.reviewOpened(events)
       this.save()
     } catch (err) {
       this.status.github = { ...this.status.github, enabled: true, error: err instanceof Error ? err.message : String(err) }
@@ -320,6 +326,8 @@ export class Hooks {
           const token = await this.options.github.token()
           if (!token) continue
           events.push(...(await this.stalledThreads(hook, token, now)))
+        } else if (hook.event === "card.quiet") {
+          events.push(...(await this.quietCards(hook, now)))
         }
         await this.dispatch(events, [hook])
       }
@@ -363,12 +371,13 @@ export class Hooks {
           const ts = await this.options.bot.postMessage(where.channel, where.threadTs, text)
           if (!where.threadTs) entry.threadTs = ts
         } else {
-          const details = Object.entries(event.vars)
+          const details = Object.entries(this.mentions(event))
             .filter(([k, v]) => v && !k.endsWith(".link"))
             .map(([k, v]) => `- ${k}: ${v}`)
             .join("\n")
           await this.options.bot.runHookAgent(where.channel, where.threadTs, hook.action.agent, `${hook.action.text}\n\nWhat happened: ${event.summary}\n${details}`, hook.name)
         }
+        if (event.type === "card.quiet" && event.issueId) this.state.nudged[event.issueId] = entry.at
         hook.fired++
         hook.lastFiredAt = entry.at
       }
@@ -407,6 +416,49 @@ export class Hooks {
       if ((moved.get(id) ?? 0) >= said.at) continue
       if ((await this.issueInfo(id)).closed) continue
       events.push(stalledEvent(id, said, now))
+    }
+    return events
+  }
+
+  private async reviewOpened(events: HookEvent[]) {
+    const key = this.env.LINEAR_API_KEY
+    if (!key) return
+    for (const event of events) {
+      if (event.type !== "pr.opened" || event.draft || !event.issueId) continue
+      const moved = await moveToState(key, event.issueId, REVIEW_STATE).catch((err: unknown) => {
+        console.warn(`Could not move ${event.issueId} to ${REVIEW_STATE}: ${err instanceof Error ? err.message : String(err)}`)
+        return undefined
+      })
+      if (!moved) continue
+      this.issueCache.delete(event.issueId)
+      console.log(`${event.issueId} moved to ${moved}: ${event.vars["pr.url"] ?? "a pull request"} opened`)
+    }
+  }
+
+  private async quietCards(hook: Hook, now: number): Promise<HookEvent[]> {
+    const key = this.env.LINEAR_API_KEY
+    if (!key || isWeekend(now, TIMEZONE)) return []
+    const since = now - 30 * 24 * 60 * 60_000
+    const { viewer, issues } = await cardsIn(key, hook.filter.status || QUIET_STATE, hook.filter.team, since)
+    const cards = issues.filter((i) => !viewer || i.assignee?.id !== viewer)
+    if (!cards.length) return []
+    const token = await this.options.github.token()
+    const moved = token ? await issueActivity(token, await this.githubOwners(token), since, this.teamKeys).catch(() => new Map<string, number>()) : new Map<string, number>()
+    const events: HookEvent[] = []
+    for (const issue of cards) {
+      const id = issue.identifier
+      const said = this.state.said[id]
+      const comment = latest((issue.comments?.nodes ?? []).map((c) => ({ at: Date.parse(c.createdAt), what: `${c.user?.name ?? "Someone"} commented on the card` })))
+      const last = latest([
+        { at: Date.parse(issue.updatedAt), what: "the card last changed in Linear" },
+        comment,
+        said ? { at: said.at, what: `<@${said.user}> wrote in the thread: "${said.text}"` } : undefined,
+        moved.has(id) ? { at: moved.get(id)!, what: "the last commit or pull request update on GitHub" } : undefined,
+        this.state.nudged[id] ? { at: this.state.nudged[id]!, what: "NucBot's last nudge in the thread" } : undefined,
+      ])
+      if (!last || workingMs(last.at, now, TIMEZONE) < hook.filter.hours * 3_600_000) continue
+      const ref = this.state.threads[id]
+      events.push(quietEvent(issue, last, now, TIMEZONE, ref ? `https://slack.com/archives/${ref.channel}/p${ref.ts.replace(".", "")}` : undefined))
     }
     return events
   }
@@ -459,6 +511,7 @@ export class Hooks {
   private pruneFired() {
     const cutoff = Date.now() - FIRED_TTL_MS
     for (const [k, at] of Object.entries(this.state.fired)) if (at < cutoff) delete this.state.fired[k]
+    for (const [k, at] of Object.entries(this.state.nudged)) if (at < cutoff) delete this.state.nudged[k]
   }
 
   private pruneCi() {

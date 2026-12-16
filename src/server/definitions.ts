@@ -86,7 +86,7 @@ export class DefinitionStore {
     try {
       if (kind === "agent") {
         const a = parseAgent(name, repo, {}, [])
-        const update = { description: a.description, model: a.model ?? null, temperature: a.temperature ?? null, prompt: a.prompt, tools: a.tools, bash: a.bash, linear: a.linear, granola: a.granola, skills: a.skills }
+        const update = { description: a.description, model: a.model ?? null, temperature: a.temperature ?? null, prompt: a.prompt, tools: a.tools, bash: a.bash, linear: a.linear, granola: a.granola, slack: a.slack, skills: a.skills }
         return { live, repo: renderAgent(repo, checkAgentUpdate(update)) }
       }
       const { data, body } = splitFrontmatter(repo)

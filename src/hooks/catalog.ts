@@ -14,6 +14,7 @@ export type EventType =
   | "pr.waiting"
   | "issue.idle"
   | "thread.stalled"
+  | "card.quiet"
 
 export type Source = "github" | "linear"
 
@@ -171,6 +172,16 @@ export const EVENTS: EventInfo[] = [
     filters: ["team", "hours"],
     vars: [...ISSUE_VARS, "author", "message", "waiting"],
     template: ":nucbot-attention-alert: Nothing has moved on {issue.id}'s branch or pull request in the {waiting} since the last message here. {issue.assignee}, is this still on your list?",
+  },
+  {
+    type: "card.quiet",
+    label: "Card in progress has gone quiet",
+    group: "Timed",
+    source: "linear",
+    timed: true,
+    filters: ["team", "status", "hours"],
+    vars: [...ISSUE_VARS, "waiting", "last", "thread"],
+    template: ":nucbot-concerned: {issue.link} has had no updates for {waiting} of working time. {issue.assignee}, how is it going?",
   },
 ]
 

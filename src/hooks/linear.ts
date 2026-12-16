@@ -82,6 +82,37 @@ export async function idleIssues(key: string, status: string, days: number, team
   return data.issues.nodes
 }
 
+export async function cardsIn(key: string, status: string, team: string, since: number): Promise<{ viewer?: string; issues: IssueNode[] }> {
+  const data = await linearQuery<{ viewer?: { id: string }; issues: { nodes: IssueNode[] } }>(
+    key,
+    `query($status: String!, $team: TeamFilter, $since: DateTimeOrDuration!) {
+      viewer { id }
+      issues(filter: { state: { name: { eqIgnoreCase: $status } }, team: $team }, first: 100) {
+        nodes { ${ISSUE} comments(first: 50, filter: { createdAt: { gte: $since } }) { nodes { id createdAt body user { id name } } } }
+      }
+    }`,
+    { status, team: team ? { key: { eq: team } } : undefined, since: new Date(since).toISOString() },
+  )
+  return { viewer: data.viewer?.id, issues: data.issues.nodes }
+}
+
+export async function moveToState(key: string, identifier: string, name: string): Promise<string | undefined> {
+  type State = { id: string; name: string; type: string; position: number }
+  const data = await linearQuery<{ issue?: { id: string; state?: State | null; team?: { states: { nodes: State[] } } | null } | null }>(
+    key,
+    `query($id: String!) { issue(id: $id) { id state { id name type position } team { states { nodes { id name type position } } } } }`,
+    { id: identifier },
+  )
+  const issue = data.issue
+  const current = issue?.state
+  const target = issue?.team?.states.nodes.find((s) => s.name.toLowerCase() === name.toLowerCase())
+  if (!issue || !current || !target || current.id === target.id) return undefined
+  if (!["triage", "backlog", "unstarted", "started"].includes(current.type)) return undefined
+  if (current.type === target.type && current.position > target.position) return undefined
+  await linearQuery(key, `mutation($id: String!, $state: String!) { issueUpdate(id: $id, input: { stateId: $state }) { success } }`, { id: issue.id, state: target.id })
+  return target.name
+}
+
 function slack(text: string): string {
   return text.replace(/[<>|]/g, " ").replace(/&/g, "&amp;")
 }
