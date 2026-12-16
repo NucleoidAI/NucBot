@@ -73,4 +73,6 @@ test("tells the agent who is asking and how to mention the team", () => {
   expect(known).toContain("Their Linear user is Ayşe Kaya (ayse@example.com, id L1)")
   expect(known).toContain("- Can Yilmaz (can@example.com): <@U0TEAM3>")
   expect(team.context("U0TEAM2", "@mehmet")).toContain("They have no Linear user linked")
+  expect(team.mentions()).toContain("- Ayşe Kaya (ayse@example.com): <@U0TEAM1>")
+  expect(new Team(path.join(dir, "empty.json")).mentions()).toBe("")
 })

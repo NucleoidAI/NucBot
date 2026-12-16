@@ -131,11 +131,16 @@ export class Team {
         ? `The message comes from ${slackName} in Slack (<@${user}>). Their Linear user is ${me.name} (${me.email}, id ${me.id}). When they say "me", "my" or "mine", they mean this Linear user.`
         : `The message comes from ${slackName} in Slack (<@${user}>). They have no Linear user linked, so when they say "me" or "my", ask which Linear user they mean.`,
     )
+    const people = this.mentions()
+    if (people) lines.push("", people)
+    return lines.join("\n")
+  }
+
+  mentions(): string {
     const team = Object.entries(this.data.links)
-    if (team.length) {
-      lines.push("", "Linear users and their Slack mentions, for addressing people in Slack messages:")
-      for (const [slack, link] of team.sort(([, a], [, b]) => a.name.localeCompare(b.name))) lines.push(`- ${link.name} (${link.email}): <@${slack}>`)
-    }
+    if (!team.length) return ""
+    const lines = ["Linear users and their Slack mentions, for addressing people in Slack messages:"]
+    for (const [slack, link] of team.sort(([, a], [, b]) => a.name.localeCompare(b.name))) lines.push(`- ${link.name} (${link.email}): <@${slack}>`)
     return lines.join("\n")
   }
 

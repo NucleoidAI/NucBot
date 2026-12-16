@@ -1063,7 +1063,11 @@ export class SlackBot {
       text: info.text,
     })
     this.running.set(key, { client, sessionID, info })
-    const teamContext = this.options.team && /^[UW][A-Z0-9]+$/.test(msg.user) ? this.options.team.context(msg.user, await this.userName(msg.user)) : undefined
+    const teamContext = !this.options.team
+      ? undefined
+      : /^[UW][A-Z0-9]+$/.test(msg.user)
+        ? this.options.team.context(msg.user, await this.userName(msg.user))
+        : this.options.team.mentions() || undefined
     const context = [teamContext, command ? commandContext(command.name, previous) : undefined].filter(Boolean).join("\n\n") || undefined
     let result: TurnResult
     try {
