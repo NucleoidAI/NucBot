@@ -1,7 +1,7 @@
 import { parseRepo, repoKey } from "./repos.ts"
 import type { RepoRef } from "../github/account.ts"
 
-export type LandTarget = { repo: RepoRef; workflow: string }
+export type LandTarget = { repo: RepoRef; workflow: string; image?: string }
 
 export type LandRun = { url: string; status: string; conclusion: string | null }
 
@@ -16,9 +16,10 @@ const MAX_WAIT_MS = 45 * 60_000
 export function parseLandTargets(value: string | undefined): LandTarget[] {
   const targets: LandTarget[] = []
   for (const item of (value ?? "").split(",").map((s) => s.trim()).filter(Boolean)) {
-    const [repo, workflow] = item.split(":")
+    const [repo, workflow, image] = item.split(":")
     const ref = repo ? parseRepo(repo) : undefined
-    if (ref && workflow && /^[\w.-]+\.ya?ml$/.test(workflow)) targets.push({ repo: ref, workflow })
+    if (!ref || !workflow || !/^[\w.-]+\.ya?ml$/.test(workflow)) continue
+    targets.push(image && /^[\w.-]+(\/[\w.-]+)+$/.test(image) ? { repo: ref, workflow, image: image.toLowerCase() } : { repo: ref, workflow })
   }
   return targets
 }
@@ -32,6 +33,13 @@ export function cardBranches(refs: string[], card: string): string[] {
 
 export function touchesWorkflows(files: string[]): string[] {
   return files.filter((f) => f.startsWith(".github/"))
+}
+
+export function dockmonUpdate(blob: string): { image: string; ok: boolean } | undefined {
+  if (!/DockMon/i.test(blob) || !/Container Update/i.test(blob)) return undefined
+  const image = blob.match(/Image:\W*([a-z0-9][a-z0-9._-]*(?:\/[a-z0-9._-]+)+)/i)?.[1]
+  if (!image) return undefined
+  return { image: image.toLowerCase(), ok: /Succeeded/i.test(blob) && !/Failed/i.test(blob) }
 }
 
 export class Land {

@@ -8,7 +8,7 @@ import { RepoNotAccessible, type RepoRef } from "../github/account.ts"
 import { findRepoCandidates, parseRepo, repoKey, type RepoCache } from "../server/repos.ts"
 import type { History } from "../server/history.ts"
 import { cardByIdentifier, type Card } from "../server/pickup.ts"
-import type { Land } from "../server/land.ts"
+import { dockmonUpdate, type Land } from "../server/land.ts"
 import type { Schedule, Store } from "../server/store.ts"
 import type { SlackPerson, Team } from "../server/team.ts"
 import type { SlackMessage } from "../hooks/threads.ts"
@@ -259,7 +259,10 @@ export class SlackBot {
       }
       if (m.channel_type === "channel" || m.channel_type === "group") {
         const seen = m.subtype === "message_changed" ? m.message : (m as SlackMessage)
-        if (seen && seen.bot_id !== this.botId && m.subtype !== "message_deleted") this.channelWatcher?.(m.channel, seen)
+        if (seen && seen.bot_id !== this.botId && m.subtype !== "message_deleted") {
+          this.channelWatcher?.(m.channel, seen)
+          if (seen.bot_id && m.subtype !== "message_changed") void this.landUpdated(seen)
+        }
         return
       }
       if (m.channel_type !== "im" || m.subtype || m.bot_id || !m.user || !m.text) return
@@ -485,20 +488,58 @@ export class SlackBot {
     const { target, branch, run } = result
     const who = /^[UW][A-Z0-9]+$/.test(msg.user) ? `<@${msg.user}>` : "Someone"
     if (!run) return this.reply(msg, `:rocket: ${who} started \`${target.workflow}\` on \`${branch}\`, but I could not find its run yet: check GitHub Actions.`)
-    await this.reply(msg, `:rocket: ${who} started deploying \`${branch}\` to land: <${run.url}|workflow run>. I'll write here when it is done.`)
+    await this.reply(msg, `:rocket: ${who} started deploying \`${branch}\` to land: <${run.url}|workflow run>. I'll let you know when it is live.`)
+    const mention = /^[UW][A-Z0-9]+$/.test(msg.user) ? `<@${msg.user}> ` : ""
     void land
       .wait(target, branch, run)
-      .then((done) =>
-        this.reply(
-          msg,
-          done.status !== "completed"
-            ? `The land deploy of \`${branch}\` is still running: <${done.url}|workflow run>.`
-            : done.conclusion === "success"
-              ? `:white_check_mark: \`${branch}\` is on land.`
-              : `✘ The land deploy of \`${branch}\` ended with \`${done.conclusion}\`: <${done.url}|workflow run>.`,
-        ),
-      )
+      .then(async (done) => {
+        if (done.status !== "completed") return this.reply(msg, `${mention}The land deploy of \`${branch}\` is still running after 45 minutes: <${done.url}|workflow run>.`)
+        if (done.conclusion !== "success")
+          return this.reply(msg, `${mention}✘ The land deploy of \`${branch}\` ended with \`${done.conclusion}\`: <${done.url}|workflow run>.`)
+        if (!target.image) return this.reply(msg, `${mention}:white_check_mark: \`${branch}\` is built and pushed to land.`)
+        await this.reply(msg, `:package: \`${branch}\` is built and pushed as \`${target.image}\`. Waiting for land to pick it up.`)
+        this.waitForLand({ image: target.image, after: Date.now() - 60_000, channel: msg.channel, threadTs: msg.threadTs, mention, branch })
+      })
       .catch(() => {})
+  }
+
+  private landWaits: { image: string; after: number; channel: string; threadTs: string; mention: string; branch: string; timer: ReturnType<typeof setTimeout> }[] = []
+
+  private landSeen: { image: string; ok: boolean; at: number }[] = []
+
+  private waitForLand(wait: { image: string; after: number; channel: string; threadTs: string; mention: string; branch: string }) {
+    const seen = this.landSeen.find((u) => u.image === wait.image && u.at >= wait.after)
+    if (seen) {
+      void this.postMessage(wait.channel, wait.threadTs, this.landResult(wait, seen.ok)).catch(() => {})
+      return
+    }
+    const timer = setTimeout(() => {
+      this.landWaits = this.landWaits.filter((w) => w.timer !== timer)
+      void this.postMessage(
+        wait.channel,
+        wait.threadTs,
+        `${wait.mention}\`${wait.branch}\` was pushed, but land has not reported updating \`${wait.image}\` in 30 minutes. Check DockMon.`,
+      ).catch(() => {})
+    }, 30 * 60_000)
+    this.landWaits.push({ ...wait, timer })
+  }
+
+  private landResult(wait: { image: string; mention: string; branch: string }, ok: boolean): string {
+    return ok ? `${wait.mention}:white_check_mark: \`${wait.branch}\` is live on land.` : `${wait.mention}✘ Land failed to update \`${wait.image}\` with \`${wait.branch}\`. Check DockMon.`
+  }
+
+  private async landUpdated(message: SlackMessage) {
+    const update = dockmonUpdate(JSON.stringify([message.text ?? "", message.attachments ?? null, message.blocks ?? null]))
+    if (!update) return
+    const at = Number(message.ts) * 1000
+    this.landSeen = [...this.landSeen.filter((u) => Date.now() - u.at < 60 * 60_000), { ...update, at }].slice(-50)
+    const due = this.landWaits.filter((w) => w.image === update.image && at >= w.after)
+    if (!due.length) return
+    this.landWaits = this.landWaits.filter((w) => !due.includes(w))
+    for (const w of due) {
+      clearTimeout(w.timer)
+      await this.postMessage(w.channel, w.threadTs, this.landResult(w, update.ok)).catch(() => {})
+    }
   }
 
   private async cardHome(card: Card): Promise<{ channel: string; threadTs: string } | undefined> {

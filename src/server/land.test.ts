@@ -1,5 +1,5 @@
 import { afterEach, expect, test } from "bun:test"
-import { cardBranches, Land, parseLandTargets, touchesWorkflows } from "./land.ts"
+import { cardBranches, dockmonUpdate, Land, parseLandTargets, touchesWorkflows } from "./land.ts"
 
 const realFetch = globalThis.fetch
 afterEach(() => {
@@ -12,6 +12,17 @@ test("parseLandTargets reads owner/repo:workflow pairs and skips bad ones", () =
     { repo: { owner: "a", repo: "b" }, workflow: "deploy.yaml" },
   ])
   expect(parseLandTargets(undefined)).toEqual([])
+  expect(parseLandTargets("NucleoidAI/nuc:nuc.yml:canmingir/nuc-land")).toEqual([
+    { repo: { owner: "NucleoidAI", repo: "nuc" }, workflow: "nuc.yml", image: "canmingir/nuc-land" },
+  ])
+})
+
+test("dockmonUpdate reads the image and outcome of a DockMon container update", () => {
+  const text = ":rotating_light: DockMon Alert:arrows_counterclockwise: Container Update - Succeeded\n\nContainer: enterprise-mocks\nHost: docker.greycollar.ai\nImage: canmingir/enterprise-mocks:latest\nCurrent Digest: sha256:2c30"
+  expect(dockmonUpdate(text)).toEqual({ image: "canmingir/enterprise-mocks", ok: true })
+  expect(dockmonUpdate('[{"text":"*DockMon* Container Update - Failed *Image:* `canmingir/nuc-land:latest`"}]')).toEqual({ image: "canmingir/nuc-land", ok: false })
+  expect(dockmonUpdate("DockMon Alert: Container Stopped. Image: canmingir/nuc-land:latest")).toBeUndefined()
+  expect(dockmonUpdate("Image: canmingir/nuc-land:latest")).toBeUndefined()
 })
 
 test("cardBranches keeps only the card's own branches", () => {
