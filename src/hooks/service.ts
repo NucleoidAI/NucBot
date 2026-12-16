@@ -448,9 +448,11 @@ export class Hooks {
     for (const issue of cards) {
       const id = issue.identifier
       const said = this.state.said[id]
-      const comment = latest((issue.comments?.nodes ?? []).map((c) => ({ at: Date.parse(c.createdAt), what: `${c.user?.name ?? "Someone"} commented on the card` })))
+      const person = (who?: { id: string } | null) => Boolean(who && who.id !== viewer)
+      const comment = latest((issue.comments?.nodes ?? []).filter((c) => person(c.user)).map((c) => ({ at: Date.parse(c.createdAt), what: `${c.user!.name} commented on the card` })))
+      const change = latest((issue.history?.nodes ?? []).filter((h) => person(h.actor)).map((h) => ({ at: Date.parse(h.createdAt), what: `${h.actor!.name} last changed the card in Linear` })))
       const last = latest([
-        { at: Date.parse(issue.updatedAt), what: "the card last changed in Linear" },
+        change ?? { at: Date.parse(issue.createdAt), what: "the card was created" },
         comment,
         said ? { at: said.at, what: `<@${said.user}> wrote in the thread: "${said.text}"` } : undefined,
         moved.has(id) ? { at: moved.get(id)!, what: "the last commit or pull request update on GitHub" } : undefined,

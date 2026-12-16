@@ -32,6 +32,7 @@ export type TurnInput = {
   agent?: string
   model?: { providerID: string; modelID: string }
   timeoutMs?: number
+  acceptMs?: number
   context?: string
 }
 
@@ -170,6 +171,7 @@ export async function runTurn(
     client.session.abort({ sessionID: input.sessionID }).catch(() => {})
     setTimeout(finish, 5000)
   }, input.timeoutMs ?? DEFAULT_TIMEOUT_MS)
+  let accepted: ReturnType<typeof setTimeout> | undefined
 
   try {
     if (input.command && input.context) {
@@ -199,12 +201,20 @@ export async function runTurn(
     if (res.error) {
       error = errorMessage(res.error)
       finish()
+    } else if (!input.command) {
+      accepted = setTimeout(async () => {
+        const list = await client.session.messages({ sessionID: input.sessionID }).catch(() => undefined)
+        if (!list || list.error || list.data?.length) return
+        error ??= "The agent server dropped the message without starting: its log says why"
+        finish()
+      }, input.acceptMs ?? 20_000)
     }
     await done
   } catch (err) {
     error ??= errorMessage(err)
   } finally {
     clearTimeout(timer)
+    clearTimeout(accepted)
     unsubscribe()
   }
 

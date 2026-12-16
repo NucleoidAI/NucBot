@@ -88,7 +88,11 @@ export async function cardsIn(key: string, status: string, team: string, since: 
     `query($status: String!, $team: TeamFilter, $since: DateTimeOrDuration!) {
       viewer { id }
       issues(filter: { state: { name: { eqIgnoreCase: $status } }, team: $team }, first: 100) {
-        nodes { ${ISSUE} comments(first: 50, filter: { createdAt: { gte: $since } }) { nodes { id createdAt body user { id name } } } }
+        nodes {
+          ${ISSUE}
+          history(first: 10) { nodes { createdAt actor { id name } } }
+          comments(first: 20, filter: { createdAt: { gte: $since } }) { nodes { id createdAt body user { id name } } }
+        }
       }
     }`,
     { status, team: team ? { key: { eq: team } } : undefined, since: new Date(since).toISOString() },

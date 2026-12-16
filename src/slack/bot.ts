@@ -1025,7 +1025,7 @@ export class SlackBot {
     let streamChain: Promise<unknown> = Promise.resolve()
     const append = (delta: string) => {
       streamed += delta
-      if (streamFailed) return
+      if (streamFailed || !/^[UW][A-Z0-9]{2,}$/.test(msg.user)) return
       streamer ??= slack.chatStream({
         channel: msg.channel,
         thread_ts: msg.threadTs,
