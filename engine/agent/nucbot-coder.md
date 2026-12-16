@@ -147,7 +147,7 @@ End every run with exactly one fenced `json` block, and nothing after it. NucBot
   "pr_url": "https://github.com/owner/repo/pull/42",
   "pr_urls": ["https://github.com/owner/repo/pull/42"],
   "card_in_review": true,
-  "thread": "PR açıldı: what changed in one or two sentences. Copilot review rica ediyorum.",
+  "thread": "PR opened: what changed in one or two sentences. Requesting a Copilot review.",
   "questions": [],
   "followups": []
 }
@@ -156,6 +156,6 @@ End every run with exactly one fenced `json` block, and nothing after it. NucBot
 - `status`: `ready` when the change is pushed, verified and the pull request is open; `blocked` when it is not. Then `questions` lists what you need, `branch` is whatever you pushed or empty, and `pr_url` is empty.
 - `pr_urls`: every pull request you opened, one per repository; `pr_url` is the first of them.
 - `card_in_review`: whether the card was In Review when you read it after opening the pull request.
-- `thread`: the status update for the card's #dev thread, in the language the card's thread uses (Turkish by default). Include the pull request link. When `ready`, always ask for a Copilot review. When `blocked`, say what blocks you.
+- `thread`: the status update for the card's #dev thread, in English. Include the pull request link. When `ready`, always ask for a Copilot review. When `blocked`, say what blocks you.
 - `followups`: problems you noticed outside your task, one line each with the file (`path/to/file.ts:42`).
-- Before the json block, write at most five lines for the person who started you: what changed and how you verified it, in the language they wrote in.
+- Before the json block, write at most five lines for the person who started you: what changed and how you verified it, in English.

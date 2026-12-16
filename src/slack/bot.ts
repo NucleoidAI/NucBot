@@ -8,6 +8,7 @@ import { RepoNotAccessible, type RepoRef } from "../github/account.ts"
 import { findRepoCandidates, parseRepo, repoKey, type RepoCache } from "../server/repos.ts"
 import type { History } from "../server/history.ts"
 import { cardByIdentifier, type Card } from "../server/pickup.ts"
+import type { Land } from "../server/land.ts"
 import type { Schedule, Store } from "../server/store.ts"
 import type { SlackPerson, Team } from "../server/team.ts"
 import type { SlackMessage } from "../hooks/threads.ts"
@@ -28,6 +29,7 @@ export type SlackBotOptions = {
   coderChannel?: string
   linearKey?: string
   cardThread?: (id: string) => Promise<{ ts: string } | undefined>
+  land?: Land
 }
 
 type CardRun = { directory: string; repos: string[]; card: string }
@@ -106,6 +108,7 @@ const help = (current: string) => [
   "• Pick a repository by adding `owner/repo` or a GitHub link to your message.",
   "• `@nucbot repo owner/repo`: set this channel's default repository (`repo -` clears it).",
   "• `@nucbot stop`: stop the work running in this thread.",
+  "• `@nucbot land`: in a card's thread, deploy the card's branch to land with the repository's workflow.",
 ].join("\n")
 
 function stepLabel(step: ToolStep): string {
@@ -386,6 +389,8 @@ export class SlackBot {
     const scheduleCommand = msg.text.match(/^schedules?(?:\s+([\s\S]*))?$/i)
     if (scheduleCommand) return this.scheduleCommand(msg, (scheduleCommand[1] ?? "").trim())
 
+    if (/^land$/i.test(msg.text)) return this.landCommand(key, msg)
+
     const parsed = await this.interpret(msg.text)
     if ("error" in parsed) return this.reply(msg, parsed.error)
     msg = { ...msg, text: parsed.text }
@@ -466,6 +471,34 @@ export class SlackBot {
     store.setThread(key, { ...thread, card: card?.card ?? previous?.card, agent, updatedAt: Date.now() })
 
     await this.runInThread(key, msg, runner, client, thread.sessionID, agent, repo, command)
+  }
+
+  private async landCommand(key: string, msg: Incoming) {
+    const land = this.options.land
+    if (!land?.enabled) return this.reply(msg, "Deploying to land is not set up on this server (`NUCBOT_LAND_WORKFLOWS`).")
+    const card = this.options.store.thread(key)?.card
+    if (!card) return this.reply(msg, "`land` works in a card's thread in the dev channel: it deploys that card's branch.")
+    const refused = this.refusal(msg.user, CODER)
+    if (refused) return this.reply(msg, refused)
+    const result = await land.start(card)
+    if (!result.ok) return this.reply(msg, `✘ ${result.message}`)
+    const { target, branch, run } = result
+    const who = /^[UW][A-Z0-9]+$/.test(msg.user) ? `<@${msg.user}>` : "Someone"
+    if (!run) return this.reply(msg, `:rocket: ${who} started \`${target.workflow}\` on \`${branch}\`, but I could not find its run yet: check GitHub Actions.`)
+    await this.reply(msg, `:rocket: ${who} started deploying \`${branch}\` to land: <${run.url}|workflow run>. I'll write here when it is done.`)
+    void land
+      .wait(target, branch, run)
+      .then((done) =>
+        this.reply(
+          msg,
+          done.status !== "completed"
+            ? `The land deploy of \`${branch}\` is still running: <${done.url}|workflow run>.`
+            : done.conclusion === "success"
+              ? `:white_check_mark: \`${branch}\` is on land.`
+              : `✘ The land deploy of \`${branch}\` ended with \`${done.conclusion}\`: <${done.url}|workflow run>.`,
+        ),
+      )
+      .catch(() => {})
   }
 
   private async cardHome(card: Card): Promise<{ channel: string; threadTs: string } | undefined> {

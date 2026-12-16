@@ -1,0 +1,125 @@
+import { parseRepo, repoKey } from "./repos.ts"
+import type { RepoRef } from "../github/account.ts"
+
+export type LandTarget = { repo: RepoRef; workflow: string }
+
+export type LandRun = { url: string; status: string; conclusion: string | null }
+
+export type LandResult =
+  | { ok: true; target: LandTarget; branch: string; run?: LandRun }
+  | { ok: false; message: string }
+
+const API = "https://api.github.com"
+const POLL_MS = 30_000
+const MAX_WAIT_MS = 45 * 60_000
+
+export function parseLandTargets(value: string | undefined): LandTarget[] {
+  const targets: LandTarget[] = []
+  for (const item of (value ?? "").split(",").map((s) => s.trim()).filter(Boolean)) {
+    const [repo, workflow] = item.split(":")
+    const ref = repo ? parseRepo(repo) : undefined
+    if (ref && workflow && /^[\w.-]+\.ya?ml$/.test(workflow)) targets.push({ repo: ref, workflow })
+  }
+  return targets
+}
+
+export function cardBranches(refs: string[], card: string): string[] {
+  const prefix = card.toLowerCase()
+  return refs
+    .map((r) => r.replace(/^refs\/heads\//, ""))
+    .filter((b) => b.toLowerCase() === prefix || b.toLowerCase().startsWith(`${prefix}-`))
+}
+
+export function touchesWorkflows(files: string[]): string[] {
+  return files.filter((f) => f.startsWith(".github/"))
+}
+
+export class Land {
+  constructor(
+    private readonly targets: LandTarget[],
+    private readonly token: () => Promise<string | undefined>,
+    private readonly sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms)),
+  ) {}
+
+  get enabled(): boolean {
+    return this.targets.length > 0
+  }
+
+  async start(card: string): Promise<LandResult> {
+    const token = await this.token()
+    if (!token) return { ok: false, message: "NucBot has no GitHub login on the server." }
+    const found: { target: LandTarget; branch: string }[] = []
+    for (const target of this.targets) {
+      const refs = await this.api<{ ref: string }[]>(token, "GET", `/repos/${repoKey(target.repo)}/git/matching-refs/heads/${card.toLowerCase()}`)
+      for (const branch of cardBranches((refs ?? []).map((r) => r.ref), card)) found.push({ target, branch })
+    }
+    if (!found.length) return { ok: false, message: `No branch for ${card} in ${this.targets.map((t) => `\`${repoKey(t.repo)}\``).join(", ")}.` }
+    if (found.length > 1)
+      return { ok: false, message: `${card} has more than one branch, so I don't know which to deploy: ${found.map((f) => `\`${repoKey(f.target.repo)}:${f.branch}\``).join(", ")}.` }
+    const { target, branch } = found[0]!
+    const repo = repoKey(target.repo)
+    const info = await this.api<{ default_branch: string }>(token, "GET", `/repos/${repo}`)
+    if (!info) return { ok: false, message: `Could not read \`${repo}\` on GitHub.` }
+    const compare = await this.api<{ files?: { filename: string }[] }>(
+      token,
+      "GET",
+      `/repos/${repo}/compare/${encodeURIComponent(info.default_branch)}...${encodeURIComponent(branch)}?per_page=300`,
+    )
+    if (!compare) return { ok: false, message: `Could not compare \`${branch}\` with \`${info.default_branch}\`.` }
+    const files = (compare.files ?? []).map((f) => f.filename)
+    if (files.length >= 300) return { ok: false, message: `\`${branch}\` changes too many files to check, so I won't deploy it.` }
+    const workflows = touchesWorkflows(files)
+    if (workflows.length)
+      return {
+        ok: false,
+        message: `\`${branch}\` changes ${workflows.map((f) => `\`${f}\``).join(", ")}, so I won't run its workflow: it would run with the repository's secrets. Deploy it by hand after review.`,
+      }
+    const startedAt = Date.now()
+    const dispatched = await this.api(token, "POST", `/repos/${repo}/actions/workflows/${target.workflow}/dispatches`, {
+      ref: branch,
+      inputs: { environment: "land" },
+    })
+    if (dispatched === undefined) return { ok: false, message: `GitHub refused to run \`${target.workflow}\` on \`${branch}\`.` }
+    return { ok: true, target, branch, run: await this.findRun(token, target, branch, startedAt) }
+  }
+
+  async wait(target: LandTarget, branch: string, run: LandRun): Promise<LandRun> {
+    const token = await this.token()
+    if (!token) return run
+    const deadline = Date.now() + MAX_WAIT_MS
+    let current = run
+    while (current.status !== "completed" && Date.now() < deadline) {
+      await this.sleep(POLL_MS)
+      current = (await this.findRun(token, target, branch, 0, current.url)) ?? current
+    }
+    return current
+  }
+
+  private async findRun(token: string, target: LandTarget, branch: string, after: number, url?: string): Promise<LandRun | undefined> {
+    const path = `/repos/${repoKey(target.repo)}/actions/workflows/${target.workflow}/runs?branch=${encodeURIComponent(branch)}&event=workflow_dispatch&per_page=5`
+    for (let attempt = 0; attempt < (url ? 1 : 6); attempt++) {
+      const data = await this.api<{ workflow_runs: { html_url: string; status: string; conclusion: string | null; created_at: string }[] }>(token, "GET", path)
+      const run = data?.workflow_runs.find((r) => (url ? r.html_url === url : Date.parse(r.created_at) >= after - 60_000))
+      if (run) return { url: run.html_url, status: run.status, conclusion: run.conclusion }
+      if (!url) await this.sleep(5_000)
+    }
+    return undefined
+  }
+
+  private async api<T = unknown>(token: string, method: string, path: string, body?: unknown): Promise<T | undefined> {
+    const res = await fetch(`${API}${path}`, {
+      method,
+      headers: {
+        accept: "application/vnd.github+json",
+        authorization: `token ${token}`,
+        "user-agent": "nucbot",
+        ...(body ? { "content-type": "application/json" } : {}),
+      },
+      body: body ? JSON.stringify(body) : undefined,
+      signal: AbortSignal.timeout(20_000),
+    }).catch(() => undefined)
+    if (!res?.ok) return undefined
+    if (res.status === 204) return {} as T
+    return (await res.json()) as T
+  }
+}

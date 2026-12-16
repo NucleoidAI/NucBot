@@ -9,6 +9,7 @@ import { SLACK_AGENTS, SlackBot } from "../slack/bot.ts"
 import { startAdmin, type ApplyResult } from "./admin.ts"
 import { coderEnv } from "./coder.ts"
 import { CardPickup } from "./pickup.ts"
+import { Land, parseLandTargets } from "./land.ts"
 import { DefinitionStore } from "./definitions.ts"
 import { History } from "./history.ts"
 import { linearTools } from "./linear.ts"
@@ -137,6 +138,7 @@ async function main() {
       .filter(Boolean),
     coderChannel: process.env.NUCBOT_CODER_CHANNEL || undefined,
     linearKey: process.env.LINEAR_API_KEY || undefined,
+    land: new Land(parseLandTargets(process.env.NUCBOT_LAND_WORKFLOWS), () => github.token()),
     cardThread: (id): Promise<{ ts: string } | undefined> =>
       process.env.NUCBOT_CODER_CHANNEL ? hooks.threadIn(process.env.NUCBOT_CODER_CHANNEL, id) : Promise.resolve(undefined),
   })
