@@ -27,6 +27,54 @@ features:
       description: Run a NucBot command or send it a message
       usage_hint: "standup | bug … | coder … | schedule | help"
       should_escape: true
+    - command: /standup
+      description: Summarize the last working day in the team
+      usage_hint: "[person or team]"
+      should_escape: true
+    - command: /summarize
+      description: Sum up what happened since the last summary, from Linear and meetings
+      usage_hint: "[period, project or format]"
+      should_escape: true
+    - command: /stale
+      description: List the team's cards that are stuck right now
+      usage_hint: "[team]"
+      should_escape: true
+    - command: /idle
+      description: Show who has no active card and what they could pick up
+      usage_hint: "[team]"
+      should_escape: true
+    - command: /bug
+      description: Report a bug as a team card in Linear
+      usage_hint: "what is broken, where, how to reproduce"
+      should_escape: true
+    - command: /feature
+      description: Turn a feature request into a team card in Linear
+      usage_hint: "what you want and why"
+      should_escape: true
+    - command: /ask
+      description: Answer a question about the code, without changing anything
+      usage_hint: "[owner/repo] your question"
+      should_escape: true
+    - command: /doc
+      description: Write or update a technical document in Linear from the code
+      usage_hint: "[owner/repo] topic"
+      should_escape: true
+    - command: /product-doc
+      description: Write or update a product document in Linear
+      usage_hint: "feature or project"
+      should_escape: true
+    - command: /release-notes
+      description: Draft release notes from the cards finished in a period
+      usage_hint: "[period or version]"
+      should_escape: true
+    - command: /doc-update
+      description: Update the documents a merged change affects
+      usage_hint: "pull request link"
+      should_escape: true
+    - command: /schedule
+      description: List, add or remove NucBot's scheduled messages
+      usage_hint: "[add <when> <message> | remove <id>]"
+      should_escape: true
 oauth_config:
   scopes:
     bot:

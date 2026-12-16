@@ -86,6 +86,7 @@ In Slack NucBot works through three agents:
 | `@nucbot agent coder`                           | Set the channel's default agent (`agent -` resets it, `agent` shows it); anyone can                       |
 | `@nucbot /stale`                                | Run a command from `engine/command/`; a command can pick its own agent                                    |
 | `/nucbot stale`, `/nucbot docs …`              | The same from Slack's slash command, in DMs too; it starts a new thread with the answer                   |
+| `/standup`, `/bug …`, `/schedule …`            | Each command as its own slash command, listed with its description when you type `/`: `/standup`, `/summarize`, `/stale`, `/idle`, `/bug`, `/feature`, `/ask`, `/doc`, `/product-doc`, `/release-notes`, `/doc-update` and `/schedule`. They are declared in `deploy/slack-manifest.yml`; reinstall the Slack app after changing them. Slack does not run slash commands in threads, so use `@nucbot` there |
 | `@nucbot commands`                              | List the commands                                                                                         |
 | `@nucbot schedule add hafta içi 09:00 /standup` | Run a message on a schedule in this channel or DM; `→ @ayse @mehmet` sends it to each person's DM instead |
 | `@nucbot schedule`, `@nucbot schedule rm 3`     | List this channel's schedules, remove one                                                                 |

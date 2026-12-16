@@ -102,7 +102,7 @@ const help = (current: string) => [
   "*NucBot* works through agents: `manager` runs Linear and hands out work, `coder` changes code and opens pull requests, `docs` writes documents in Linear.",
   "• `@nucbot <message>`: this channel's default agent replies in a thread; keep writing in the thread to continue with the same agent.",
   `• \`@nucbot coder <message>\`: talk to one agent directly (${agentList()}). The thread stays with that agent. The coder starts only from Linear: assign a card to NucBot and move it to In Progress (or ask the manager to), and it works in the card's thread in the dev channel, where you can talk to it.`,
-  "• `@nucbot /<command> …` or `/nucbot <command> …`: run a command; `@nucbot commands` lists them. A command can pick its own agent. A message that starts with `/` is taken by Slack, so use `/nucbot standup` in DMs and threads.",
+  "• `@nucbot /<command> …` or `/nucbot <command> …`: run a command; `@nucbot commands` lists them. Most also have their own slash command, such as `/standup` or `/bug …`. A command can pick its own agent. Slack does not run slash commands in threads: there, write `@nucbot /standup`.",
   "• `@nucbot schedule add hafta içi 09:00 /standup`: run a message on a schedule here (`→ @person` sends it to people's DMs instead); `schedule` lists, `schedule rm 3` removes.",
   `• \`@nucbot agent coder\`: set this channel's default agent (\`agent -\` resets it, \`agent\` shows it). Now: \`${agentName(current)}\`.`,
   "• Pick a repository by adding `owner/repo` or a GitHub link to your message.",
@@ -188,6 +188,8 @@ function chunks(text: string, size = 11_000): string[] {
   return out
 }
 
+export const SLASH_COMMANDS = ["standup", "summarize", "stale", "idle", "bug", "feature", "ask", "doc", "product-doc", "release-notes", "doc-update", "schedule"]
+
 export class SlackBot {
   readonly app: App
   private queues = new Map<string, Promise<void>>()
@@ -221,10 +223,11 @@ export class SlackBot {
       })
     })
 
-    this.app.command("/nucbot", async ({ command, ack, respond, context }) => {
+    for (const name of ["nucbot", ...SLASH_COMMANDS]) this.app.command(`/${name}`, async ({ command, ack, respond, context }) => {
       await ack()
-      const input = command.text.trim()
-      const shown = `/nucbot ${input}`.trim().replace(/`/g, "'")
+      const typed = command.text.trim()
+      const input = name === "nucbot" ? typed : `${name} ${typed}`.trim()
+      const shown = `/${name} ${typed}`.trim().replace(/`/g, "'")
       const posted = await this.client.chat
         .postMessage({ channel: command.channel_id, text: `<@${command.user_id}>: \`${shown}\`` })
         .catch(() => undefined)
