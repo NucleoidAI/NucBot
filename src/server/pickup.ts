@@ -22,18 +22,30 @@ export function pickNew(state: PickupState, cards: Card[], now: number): { start
   return { start, state: { seeded: true, active: cards.map((card) => card.id) } }
 }
 
+const CARD_FIELDS = "id identifier title url description startedAt attachments { nodes { url } }"
+
+type CardNode = Omit<Card, "description" | "links"> & { description: string | null; attachments?: { nodes: { url: string }[] } }
+
+function toCard({ attachments, ...n }: CardNode): Card {
+  return { ...n, description: n.description ?? "", links: (attachments?.nodes ?? []).map((a) => a.url) }
+}
+
 export async function cardsInProgress(key: string): Promise<Card[]> {
-  type Node = Omit<Card, "description" | "links"> & { description: string | null; attachments?: { nodes: { url: string }[] } }
-  const data = await linearQuery<{ issues: { nodes: Node[] } }>(
+  const data = await linearQuery<{ issues: { nodes: CardNode[] } }>(
     key,
     `query {
-      issues(filter: { assignee: { isMe: { eq: true } }, state: { type: { eq: "started" } } }, first: 100) {
-        nodes { id identifier title url description startedAt attachments { nodes { url } } }
-      }
+      issues(filter: { assignee: { isMe: { eq: true } }, state: { type: { eq: "started" } } }, first: 100) { nodes { ${CARD_FIELDS} } }
     }`,
     {},
   )
-  return data.issues.nodes.map(({ attachments, ...n }) => ({ ...n, description: n.description ?? "", links: (attachments?.nodes ?? []).map((a) => a.url) }))
+  return data.issues.nodes.map(toCard)
+}
+
+export async function cardByIdentifier(key: string, identifier: string): Promise<Card | undefined> {
+  const data = await linearQuery<{ issue?: CardNode | null }>(key, `query($id: String!) { issue(id: $id) { ${CARD_FIELDS} } }`, { id: identifier }).catch(
+    () => undefined,
+  )
+  return data?.issue ? toCard(data.issue) : undefined
 }
 
 export class CardPickup {

@@ -61,11 +61,6 @@ export class RepoCache {
     return path.join(path.dirname(this.workRoot), "cards")
   }
 
-  async workspace(ref: RepoRef, name: string): Promise<string> {
-    const dir = path.join(this.workRoot, ref.owner.toLowerCase(), ref.repo.toLowerCase(), safeName(name))
-    return this.copy(ref, dir)
-  }
-
   async cardWorkspace(refs: RepoRef[], name: string): Promise<string> {
     const dir = path.join(this.cardsRoot, safeName(name))
     await mkdir(dir, { recursive: true })

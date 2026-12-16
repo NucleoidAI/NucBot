@@ -7,7 +7,7 @@ import { runTurn, type ToolStep, type TurnResult } from "../core/turn.ts"
 import { RepoNotAccessible, type RepoRef } from "../github/account.ts"
 import { findRepoCandidates, parseRepo, repoKey, type RepoCache } from "../server/repos.ts"
 import type { History } from "../server/history.ts"
-import type { Card } from "../server/pickup.ts"
+import { cardByIdentifier, type Card } from "../server/pickup.ts"
 import type { Schedule, Store } from "../server/store.ts"
 import type { SlackPerson, Team } from "../server/team.ts"
 import type { SlackMessage } from "../hooks/threads.ts"
@@ -25,7 +25,12 @@ export type SlackBotOptions = {
   team?: Team
   agent: string
   coderRepos?: string[]
+  coderChannel?: string
+  linearKey?: string
+  cardThread?: (id: string) => Promise<{ ts: string } | undefined>
 }
+
+type CardRun = { directory: string; repos: string[]; card: string }
 
 type Incoming = {
   channel: string
@@ -94,7 +99,7 @@ const TOOL_LABELS: Record<string, string> = {
 const help = (current: string) => [
   "*NucBot* works through agents: `manager` runs Linear and hands out work, `coder` changes code and opens pull requests, `docs` writes documents in Linear.",
   "• `@nucbot <message>`: this channel's default agent replies in a thread; keep writing in the thread to continue with the same agent.",
-  `• \`@nucbot coder <message>\`: talk to one agent directly (${agentList()}). The thread stays with that agent.`,
+  `• \`@nucbot coder <message>\`: talk to one agent directly (${agentList()}). The thread stays with that agent. The coder starts only from Linear: assign a card to NucBot and move it to In Progress (or ask the manager to), and it works in the card's thread in the dev channel, where you can talk to it.`,
   "• `@nucbot /<command> …` or `/nucbot <command> …`: run a command; `@nucbot commands` lists them. A command can pick its own agent. A message that starts with `/` is taken by Slack, so use `/nucbot standup` in DMs and threads.",
   "• `@nucbot schedule add hafta içi 09:00 /standup`: run a message on a schedule here (`→ @person` sends it to people's DMs instead); `schedule` lists, `schedule rm 3` removes.",
   `• \`@nucbot agent coder\`: set this channel's default agent (\`agent -\` resets it, \`agent\` shows it). Now: \`${agentName(current)}\`.`,
@@ -135,6 +140,10 @@ function price(cost: number): string {
 
 function footnote(text: string): { text: string; blocks: types.KnownBlock[] } {
   return { text, blocks: [{ type: "context", elements: [{ type: "mrkdwn", text }] }] }
+}
+
+function cardLink(card: Card): string {
+  return `<${card.url}|${card.identifier} ${card.title.replace(/[<>|]/g, " ")}>`
 }
 
 function summarize(result: TurnResult, steps: number, agent: string, repo?: string) {
@@ -385,6 +394,17 @@ export class SlackBot {
     const agent = parsed.command?.agent ?? parsed.picked ?? store.thread(key)?.agent ?? channelAgent()
     const refused = this.refusal(msg.user, agent)
     if (refused) return this.reply(msg, refused)
+    if (agent === CODER) {
+      const id = store.thread(key)?.card
+      if (!id)
+        return this.reply(
+          msg,
+          "The coder works only on a Linear card, in the card's thread in the dev channel. To start it, assign the card to NucBot and move it to In Progress, or ask the manager to.",
+        )
+      const card = this.options.linearKey ? await cardByIdentifier(this.options.linearKey, id) : undefined
+      if (!card) return this.reply(msg, `✘ Could not read ${id} from Linear.`)
+      return this.runCard(key, msg, card, parsed.command)
+    }
     await this.launch(key, msg, agent, ref, parsed.command)
   }
 
@@ -425,37 +445,53 @@ export class SlackBot {
     return { text, picked, command: { name: found.name, arguments: (slash[2] ?? "").trim(), agent: found.agent } }
   }
 
-  private async launch(key: string, msg: Incoming, agent: string, ref: RepoRef | undefined, command?: SlashCommand, card?: { directory: string; repos: string[] }) {
+  private async launch(key: string, msg: Incoming, agent: string, ref: RepoRef | undefined, command?: SlashCommand, card?: CardRun) {
     const { store, repos, engine } = this.options
     const coding = agent === CODER
     const runner = coding ? this.options.coderEngine : engine
     if (!runner)
       return this.reply(msg, "✘ The coder needs a GitHub login on the server (`gh auth login`, or `GH_TOKEN` in `.env`), so it cannot work yet.")
-    const previous = store.thread(key)
-    const cardRun =
-      card ??
-      (coding && previous?.repos?.length && (!ref || previous.repos.includes(repoKey(ref))) ? { directory: previous.directory, repos: previous.repos } : undefined)
-    if (coding && !ref && !cardRun)
-      return this.reply(msg, "Which repository should I work in? Add `owner/repo` or a GitHub link to your message, or set this channel's default with `@nucbot repo owner/repo`.")
-    const directory = cardRun
-      ? cardRun.directory
-      : coding
-        ? await repos.workspace(ref!, key.replace(":", "-"))
-        : ref
-          ? await repos.checkout(ref)
-          : await repos.scratch()
-    const repo = cardRun ? cardRun.repos.join(", ") : ref ? repoKey(ref) : undefined
+    if (coding && !card) return this.reply(msg, "The coder works only on a Linear card, in the card's thread in the dev channel.")
+    const directory = card ? card.directory : ref ? await repos.checkout(ref) : await repos.scratch()
+    const repo = card ? card.repos.join(", ") : ref ? repoKey(ref) : undefined
     const client = runner.clientFor(directory)
 
+    const previous = store.thread(key)
     let thread = previous
     if (!thread || thread.directory !== directory) {
       const created = await client.session.create({ title: `Slack: ${msg.text.slice(0, 60)}` })
       if (!created.data) throw new Error("Could not create a session")
-      thread = { sessionID: created.data.id, repo: cardRun ? cardRun.repos[0] : repo, repos: cardRun?.repos, directory, updatedAt: Date.now() }
+      thread = { sessionID: created.data.id, repo: card ? card.repos[0] : repo, repos: card?.repos, directory, updatedAt: Date.now() }
     }
-    store.setThread(key, { ...thread, agent, updatedAt: Date.now() })
+    store.setThread(key, { ...thread, card: card?.card ?? previous?.card, agent, updatedAt: Date.now() })
 
     await this.runInThread(key, msg, runner, client, thread.sessionID, agent, repo, command)
+  }
+
+  private async cardHome(card: Card): Promise<{ channel: string; threadTs: string } | undefined> {
+    const channel = this.options.coderChannel
+    if (!channel) return undefined
+    const known = await this.options.cardThread?.(card.identifier).catch(() => undefined)
+    const ts = known?.ts ?? (await this.postMessage(channel, undefined, `:hammer_and_wrench: ${cardLink(card)}`))
+    return ts ? { channel, threadTs: ts } : undefined
+  }
+
+  private async runCard(key: string, msg: Incoming, card: Card, command?: SlashCommand) {
+    const { named, all } = await this.cardRepos(key, msg.channel, card)
+    if (!all.length)
+      return this.reply(
+        msg,
+        `I don't know which repository ${cardLink(card)} is in. Add \`Repository: owner/repo\` to the card's description, then move the card out of In Progress and back.`,
+      )
+    const repos = all.map(repoKey)
+    const context = [
+      "",
+      `Card: ${card.identifier} ${card.title} (${card.url}).`,
+      `Your working directory holds a work copy of each of these repositories, in \`owner/repo\` folders: ${repos.map((r) => `\`${r}\``).join(", ")}.`,
+      named.length ? `The card names: ${named.map((r) => `\`${repoKey(r)}\``).join(", ")}.` : "The card names no repository: tell from the card and the code which ones it is about.",
+    ].join("\n")
+    const directory = await this.options.repos.cardWorkspace(all, card.identifier)
+    await this.launch(key, { ...msg, text: `${msg.text}\n${context}` }, CODER, all[0], command, { directory, repos, card: card.identifier })
   }
 
   private async scheduleCommand(msg: Incoming, args: string) {
@@ -680,39 +716,18 @@ export class SlackBot {
     })
   }
 
-  async startCard(card: Card, channel: string, thread?: { ts: string }) {
-    const link = `<${card.url}|${card.identifier} ${card.title.replace(/[<>|]/g, " ")}>`
-    let threadTs = thread?.ts
-    if (!threadTs) threadTs = await this.postMessage(channel, undefined, `:hammer_and_wrench: ${link}`)
-    if (!threadTs) throw new Error("Could not post to the coder channel")
-    const key = `${channel}:${threadTs}`
-    const { named, all } = await this.cardRepos(key, channel, card)
-    if (!all.length) {
-      await this.postMessage(
-        channel,
-        threadTs,
-        `${link} is assigned to NucBot and in progress, but I don't know which repository it is in. Add \`Repository: owner/repo\` to the card's description, then move the card out of In Progress and back.`,
-      )
-      return
-    }
-    await this.postMessage(channel, threadTs, `:hammer_and_wrench: ${link} is assigned to NucBot and in progress: the coder is starting on it.`)
-    const repos = all.map(repoKey)
+  async startCard(card: Card) {
+    const home = await this.cardHome(card)
+    if (!home) throw new Error("NUCBOT_CODER_CHANNEL is not set")
+    const key = `${home.channel}:${home.threadTs}`
+    await this.postMessage(home.channel, home.threadTs, `:hammer_and_wrench: ${cardLink(card)} is assigned to NucBot and in progress: the coder is starting on it. Write here to talk to it.`)
     const msg: Incoming = {
-      channel,
-      threadTs,
+      channel: home.channel,
+      threadTs: home.threadTs,
       user: "linear",
-      text: [
-        `Work on ${card.identifier}: ${card.title}`,
-        card.url,
-        "The card is assigned to NucBot and was moved to In Progress. Read the card, decide which of the repositories below it needs changes in, make the change and open the pull requests.",
-        `Your working directory holds a work copy of each of these repositories, in \`owner/repo\` folders: ${repos.map((r) => `\`${r}\``).join(", ")}.`,
-        named.length ? `The card names: ${named.map((r) => `\`${repoKey(r)}\``).join(", ")}.` : "The card names no repository: tell from the card and the code which ones it is about.",
-      ].join("\n"),
+      text: `Work on ${card.identifier}. The card is assigned to NucBot and was moved to In Progress. Read the card, decide which repositories it needs changes in, make the change and open the pull requests.`,
     }
-    this.submit(key, msg, async () => {
-      const directory = await this.options.repos.cardWorkspace(all, key.replace(":", "-"))
-      await this.launch(key, msg, CODER, all[0], undefined, { directory, repos })
-    })
+    this.submit(key, msg, () => this.runCard(key, msg, card))
   }
 
   private async cardRepos(key: string, channel: string, card: Card): Promise<{ named: RepoRef[]; all: RepoRef[] }> {

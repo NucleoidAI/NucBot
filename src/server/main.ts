@@ -135,11 +135,15 @@ async function main() {
       .split(",")
       .map((r) => r.trim())
       .filter(Boolean),
+    coderChannel: process.env.NUCBOT_CODER_CHANNEL || undefined,
+    linearKey: process.env.LINEAR_API_KEY || undefined,
+    cardThread: (id): Promise<{ ts: string } | undefined> =>
+      process.env.NUCBOT_CODER_CHANNEL ? hooks.threadIn(process.env.NUCBOT_CODER_CHANNEL, id) : Promise.resolve(undefined),
   })
   await bot.start()
 
   const hookAgents = [SLACK_AGENTS.manager!, SLACK_AGENTS.docs!]
-  const hooks = new Hooks({ file: path.join(dataDir, "hooks.json"), bot, github, team, agents: hookAgents })
+  const hooks: Hooks = new Hooks({ file: path.join(dataDir, "hooks.json"), bot, github, team, agents: hookAgents })
   bot.watchChannels((channel, message) => hooks.observe(channel, message))
   hooks.start()
 
@@ -150,7 +154,7 @@ async function main() {
       ? new CardPickup({
           key: linearKey,
           file: path.join(dataDir, "pickup.json"),
-          start: async (card) => bot.startCard(card, coderChannel, await hooks.threadIn(coderChannel, card.identifier)),
+          start: (card) => bot.startCard(card),
         })
       : undefined
   pickup?.start()

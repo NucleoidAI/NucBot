@@ -30,3 +30,4 @@ test("a card that leaves and comes back starts again", () => {
   const back = pickNew(left.state, [card("1")], now)
   expect(back.start.map((c) => c.id)).toEqual(["1"])
 })
+

@@ -6,6 +6,7 @@ export type ThreadState = {
   sessionID: string
   repo?: string
   repos?: string[]
+  card?: string
   directory: string
   agent?: string
   updatedAt: number
