@@ -7,6 +7,7 @@ import { runTurn, type ToolStep, type TurnResult } from "../core/turn.ts"
 import { RepoNotAccessible, type RepoRef } from "../github/account.ts"
 import { findRepoCandidates, parseRepo, repoKey, type RepoCache } from "../server/repos.ts"
 import type { History } from "../server/history.ts"
+import type { Card } from "../server/pickup.ts"
 import type { Schedule, Store } from "../server/store.ts"
 import type { SlackPerson, Team } from "../server/team.ts"
 import type { SlackMessage } from "../hooks/threads.ts"
@@ -23,6 +24,7 @@ export type SlackBotOptions = {
   history?: History
   team?: Team
   agent: string
+  coderRepos?: string[]
 }
 
 type Incoming = {
@@ -423,23 +425,33 @@ export class SlackBot {
     return { text, picked, command: { name: found.name, arguments: (slash[2] ?? "").trim(), agent: found.agent } }
   }
 
-  private async launch(key: string, msg: Incoming, agent: string, ref: RepoRef | undefined, command?: SlashCommand) {
+  private async launch(key: string, msg: Incoming, agent: string, ref: RepoRef | undefined, command?: SlashCommand, card?: { directory: string; repos: string[] }) {
     const { store, repos, engine } = this.options
     const coding = agent === CODER
     const runner = coding ? this.options.coderEngine : engine
     if (!runner)
       return this.reply(msg, "✘ The coder needs a GitHub login on the server (`gh auth login`, or `GH_TOKEN` in `.env`), so it cannot work yet.")
-    if (coding && !ref)
+    const previous = store.thread(key)
+    const cardRun =
+      card ??
+      (coding && previous?.repos?.length && (!ref || previous.repos.includes(repoKey(ref))) ? { directory: previous.directory, repos: previous.repos } : undefined)
+    if (coding && !ref && !cardRun)
       return this.reply(msg, "Which repository should I work in? Add `owner/repo` or a GitHub link to your message, or set this channel's default with `@nucbot repo owner/repo`.")
-    const directory = coding ? await repos.workspace(ref!, key.replace(":", "-")) : ref ? await repos.checkout(ref) : await repos.scratch()
-    const repo = ref ? repoKey(ref) : undefined
+    const directory = cardRun
+      ? cardRun.directory
+      : coding
+        ? await repos.workspace(ref!, key.replace(":", "-"))
+        : ref
+          ? await repos.checkout(ref)
+          : await repos.scratch()
+    const repo = cardRun ? cardRun.repos.join(", ") : ref ? repoKey(ref) : undefined
     const client = runner.clientFor(directory)
 
-    let thread = store.thread(key)
+    let thread = previous
     if (!thread || thread.directory !== directory) {
       const created = await client.session.create({ title: `Slack: ${msg.text.slice(0, 60)}` })
       if (!created.data) throw new Error("Could not create a session")
-      thread = { sessionID: created.data.id, repo, directory, updatedAt: Date.now() }
+      thread = { sessionID: created.data.id, repo: cardRun ? cardRun.repos[0] : repo, repos: cardRun?.repos, directory, updatedAt: Date.now() }
     }
     store.setThread(key, { ...thread, agent, updatedAt: Date.now() })
 
@@ -666,6 +678,64 @@ export class SlackBot {
       const { ref } = await this.resolveRepo(msg)
       await this.launch(key, msg, agent, ref)
     })
+  }
+
+  async startCard(card: Card, channel: string, thread?: { ts: string }) {
+    const link = `<${card.url}|${card.identifier} ${card.title.replace(/[<>|]/g, " ")}>`
+    let threadTs = thread?.ts
+    if (!threadTs) threadTs = await this.postMessage(channel, undefined, `:hammer_and_wrench: ${link}`)
+    if (!threadTs) throw new Error("Could not post to the coder channel")
+    const key = `${channel}:${threadTs}`
+    const { named, all } = await this.cardRepos(key, channel, card)
+    if (!all.length) {
+      await this.postMessage(
+        channel,
+        threadTs,
+        `${link} is assigned to NucBot and in progress, but I don't know which repository it is in. Add \`Repository: owner/repo\` to the card's description, then move the card out of In Progress and back.`,
+      )
+      return
+    }
+    await this.postMessage(channel, threadTs, `:hammer_and_wrench: ${link} is assigned to NucBot and in progress: the coder is starting on it.`)
+    const repos = all.map(repoKey)
+    const msg: Incoming = {
+      channel,
+      threadTs,
+      user: "linear",
+      text: [
+        `Work on ${card.identifier}: ${card.title}`,
+        card.url,
+        "The card is assigned to NucBot and was moved to In Progress. Read the card, decide which of the repositories below it needs changes in, make the change and open the pull requests.",
+        `Your working directory holds a work copy of each of these repositories, in \`owner/repo\` folders: ${repos.map((r) => `\`${r}\``).join(", ")}.`,
+        named.length ? `The card names: ${named.map((r) => `\`${repoKey(r)}\``).join(", ")}.` : "The card names no repository: tell from the card and the code which ones it is about.",
+      ].join("\n"),
+    }
+    this.submit(key, msg, async () => {
+      const directory = await this.options.repos.cardWorkspace(all, key.replace(":", "-"))
+      await this.launch(key, msg, CODER, all[0], undefined, { directory, repos })
+    })
+  }
+
+  private async cardRepos(key: string, channel: string, card: Card): Promise<{ named: RepoRef[]; all: RepoRef[] }> {
+    const { store, repos } = this.options
+    const parse = (values: string[]) => values.map((r) => parseRepo(r)).filter((r): r is RepoRef => Boolean(r))
+    const fromCard = findRepoCandidates([card.title, card.description, ...card.links].join("\n"))
+    const team = this.options.coderRepos?.length ? parse(this.options.coderRepos) : await repos.cachedRepos()
+    const fallback = store.channelRepo(channel)
+    const named: RepoRef[] = []
+    const all: RepoRef[] = []
+    for (const ref of [...fromCard, ...parse(store.thread(key)?.repos ?? []), ...team, ...parse(fallback ? [fallback] : [])]) {
+      if (all.some((r) => repoKey(r) === repoKey(ref))) continue
+      try {
+        await repos.checkout(ref)
+      } catch (err) {
+        if (!(err instanceof RepoNotAccessible)) throw err
+        if (!fromCard.includes(ref)) console.warn(`${card.identifier}: skipping ${repoKey(ref)}: ${err.message}`)
+        continue
+      }
+      all.push(ref)
+      if (fromCard.includes(ref)) named.push(ref)
+    }
+    return { named, all }
   }
 
   async channelHistory(channel: string, oldest: number): Promise<SlackMessage[]> {

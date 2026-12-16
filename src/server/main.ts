@@ -8,6 +8,7 @@ import { startGranola } from "../granola/mcp.ts"
 import { SLACK_AGENTS, SlackBot } from "../slack/bot.ts"
 import { startAdmin, type ApplyResult } from "./admin.ts"
 import { coderEnv } from "./coder.ts"
+import { CardPickup } from "./pickup.ts"
 import { DefinitionStore } from "./definitions.ts"
 import { History } from "./history.ts"
 import { linearTools } from "./linear.ts"
@@ -130,6 +131,10 @@ async function main() {
     history,
     team,
     agent: process.env.NUCBOT_SLACK_AGENT ?? "nucbot-manager",
+    coderRepos: (process.env.NUCBOT_CODER_REPOS ?? "")
+      .split(",")
+      .map((r) => r.trim())
+      .filter(Boolean),
   })
   await bot.start()
 
@@ -137,6 +142,19 @@ async function main() {
   const hooks = new Hooks({ file: path.join(dataDir, "hooks.json"), bot, github, team, agents: hookAgents })
   bot.watchChannels((channel, message) => hooks.observe(channel, message))
   hooks.start()
+
+  const linearKey = process.env.LINEAR_API_KEY
+  const coderChannel = process.env.NUCBOT_CODER_CHANNEL
+  const pickup =
+    linearKey && coderEngine && coderChannel
+      ? new CardPickup({
+          key: linearKey,
+          file: path.join(dataDir, "pickup.json"),
+          start: async (card) => bot.startCard(card, coderChannel, await hooks.threadIn(coderChannel, card.identifier)),
+        })
+      : undefined
+  pickup?.start()
+  if (!pickup) console.log("Card pickup is off: it needs LINEAR_API_KEY, a GitHub login for the coder and NUCBOT_CODER_CHANNEL")
 
   let pendingApply = false
   let applyTimer: ReturnType<typeof setInterval> | undefined
@@ -192,6 +210,7 @@ async function main() {
     clearInterval(applyTimer)
     admin?.stop()
     hooks.stop()
+    pickup?.stop()
     await bot.stop().catch(() => {})
     engine.stop()
     coderEngine?.stop()

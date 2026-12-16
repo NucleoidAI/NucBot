@@ -5,6 +5,7 @@ import path from "node:path"
 export type ThreadState = {
   sessionID: string
   repo?: string
+  repos?: string[]
   directory: string
   agent?: string
   updatedAt: number

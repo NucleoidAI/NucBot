@@ -38,6 +38,10 @@ export function findRepoCandidates(text: string): RepoRef[] {
 
 export type WorkOwner = { uid: number; gid: number }
 
+function safeName(name: string): string {
+  return name.toLowerCase().replace(/[^a-z0-9-]/g, "-")
+}
+
 export function repoKey(ref: RepoRef): string {
   return `${ref.owner}/${ref.repo}`.toLowerCase()
 }
@@ -53,9 +57,38 @@ export class RepoCache {
     private readonly workOwner?: WorkOwner,
   ) {}
 
+  get cardsRoot(): string {
+    return path.join(path.dirname(this.workRoot), "cards")
+  }
+
   async workspace(ref: RepoRef, name: string): Promise<string> {
+    const dir = path.join(this.workRoot, ref.owner.toLowerCase(), ref.repo.toLowerCase(), safeName(name))
+    return this.copy(ref, dir)
+  }
+
+  async cardWorkspace(refs: RepoRef[], name: string): Promise<string> {
+    const dir = path.join(this.cardsRoot, safeName(name))
+    await mkdir(dir, { recursive: true })
+    for (const ref of refs) await this.copy(ref, path.join(dir, ref.owner.toLowerCase(), ref.repo.toLowerCase()))
+    if (this.workOwner) await exec("chown", [`${this.workOwner.uid}:${this.workOwner.gid}`, dir, ...refs.map((r) => path.join(dir, r.owner.toLowerCase()))])
+    const now = new Date()
+    await utimes(dir, now, now)
+    return dir
+  }
+
+  async cachedRepos(): Promise<RepoRef[]> {
+    const found: RepoRef[] = []
+    for (const owner of await readdir(this.root, { withFileTypes: true }).catch(() => [])) {
+      if (!owner.isDirectory() || owner.name.startsWith("_")) continue
+      for (const repo of await readdir(path.join(this.root, owner.name), { withFileTypes: true }).catch(() => [])) {
+        if (repo.isDirectory() && existsSync(path.join(this.root, owner.name, repo.name, ".git"))) found.push({ owner: owner.name, repo: repo.name })
+      }
+    }
+    return found
+  }
+
+  private async copy(ref: RepoRef, dir: string): Promise<string> {
     const shared = await this.checkout(ref)
-    const dir = path.join(this.workRoot, ref.owner.toLowerCase(), ref.repo.toLowerCase(), name.toLowerCase().replace(/[^a-z0-9-]/g, "-"))
     const key = `work:${dir}`
     const previous = this.locks.get(key) ?? Promise.resolve()
     const next = previous.catch(() => {}).then(async () => {
@@ -94,6 +127,12 @@ export class RepoCache {
           removed++
         }
       }
+    }
+    for (const card of await children(this.cardsRoot)) {
+      const info = await stat(card).catch(() => undefined)
+      if (!info || Date.now() - info.mtimeMs < maxAgeMs) continue
+      await rm(card, { recursive: true, force: true })
+      removed++
     }
     return removed
   }
