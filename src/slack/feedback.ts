@@ -76,11 +76,15 @@ export function draftPrompt(input: { text: string; author: string; repo: string 
   ].join("\n\n")
 }
 
-export function mergedPrompt(input: { author: string; pr: string; card: string }): string {
+export function livePrompt(input: { author: string; pr: string; card: string }): string {
   return [
-    `The pull request for this suggestion was merged: ${input.pr} (card ${input.card}).`,
-    `Write one short, playful message for this thread, one or two sentences, in the language the thread uses: start with <@${input.author}>'s mention and tell them you added the feature to yourself, and that it goes live with NucBot's next deploy. Your whole reply is posted as the message: no json block, nothing before or after it.`,
+    `The pull request for this suggestion was merged and NucBot now runs it: ${input.pr} (card ${input.card}).`,
+    `Write one short, playful message for this thread, one or two sentences with an emoji or two, in the language the thread uses. Start with <@${input.author}>'s mention, say the feature is live and you have changed a little, joke that you can already feel the difference, and thank them for the idea. Your whole reply is posted as the message: no json block, nothing before or after it.`,
   ].join("\n\n")
+}
+
+export function liveFallback(author: string, pr: string): string {
+  return `<@${author}> ${pr} is live: I've changed a little :smile: I can already feel the difference, thanks for the idea! :sparkles:`
 }
 
 function lenientJson(raw: string): unknown {

@@ -144,6 +144,8 @@ async function main() {
     coderChannel: process.env.NUCBOT_CODER_CHANNEL || undefined,
     linearKey: process.env.LINEAR_API_KEY || undefined,
     land: new Land(parseLandTargets(process.env.NUCBOT_LAND_WORKFLOWS), () => github.token()),
+    deployedHas: async (sha) =>
+      /^[0-9a-f]{7,40}$/.test(sha) && (await Bun.$`git -C ${ROOT} merge-base --is-ancestor ${sha} HEAD`.nothrow().quiet()).exitCode === 0,
     cardThread: (id, search): Promise<{ ts: string } | undefined> =>
       process.env.NUCBOT_CODER_CHANNEL ? hooks.threadIn(process.env.NUCBOT_CODER_CHANNEL, id, search) : Promise.resolve(undefined),
     claimThread: (id, channel, ts) => hooks.claimThread(channel, id, ts),

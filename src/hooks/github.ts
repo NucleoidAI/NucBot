@@ -14,6 +14,7 @@ export type PrNode = {
   body?: string | null
   author?: { login: string } | null
   mergedBy?: { login: string } | null
+  mergeCommit?: { oid: string } | null
   headRefName: string
   repository: { nameWithOwner: string }
   reviews?: { nodes: { id: string; state: string; submittedAt?: string | null; author?: { login: string } | null }[] }
@@ -25,6 +26,7 @@ const FIELDS = `
   number title url state merged isDraft createdAt updatedAt mergedAt closedAt body
   author { login }
   mergedBy { login }
+  mergeCommit { oid }
   headRefName
   repository { nameWithOwner }
   reviews(last: 20) { nodes { id state submittedAt author { login } } }
@@ -165,7 +167,10 @@ export function prEvents(pr: PrNode, since: number, ci: Record<string, string>, 
 
   if (at(pr.createdAt) >= since) add("pr.opened", `pr.opened:${ref(pr)}`, at(pr.createdAt), `Pull request ${name} opened by ${vars["pr.author"]}`)
   if (pr.merged && at(pr.mergedAt) >= since)
-    add("pr.merged", `pr.merged:${ref(pr)}`, at(pr.mergedAt), `Pull request ${name} merged`, { actor: pr.mergedBy?.login ?? "someone" })
+    add("pr.merged", `pr.merged:${ref(pr)}`, at(pr.mergedAt), `Pull request ${name} merged`, {
+      actor: pr.mergedBy?.login ?? "someone",
+      ...(pr.mergeCommit?.oid ? { "pr.merge_sha": pr.mergeCommit.oid } : {}),
+    })
   if (pr.state === "CLOSED" && !pr.merged && at(pr.closedAt) >= since)
     add("pr.closed", `pr.closed:${ref(pr)}`, at(pr.closedAt), `Pull request ${name} closed without merging`, { actor: "someone" })
   for (const review of pr.reviews?.nodes ?? []) {

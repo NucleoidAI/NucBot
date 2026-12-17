@@ -15,7 +15,7 @@ import type { SlackPerson, Team } from "../server/team.ts"
 import type { SlackMessage } from "../hooks/threads.ts"
 import { importItems, type ImportResult } from "../hooks/service.ts"
 import { assignIssue, createCard, issueByIdentifier, linearViewer, startIssue } from "../hooks/linear.ts"
-import { cardDescription, cardTitle, draftPrompt, mentionedUsers, slackToMarkdown, featureRequest, feedbackKind, isApproval, isReplyTo, mergedPrompt, parseDraftReply, type FeedbackMessage } from "./feedback.ts"
+import { cardDescription, cardTitle, draftPrompt, mentionedUsers, slackToMarkdown, featureRequest, feedbackKind, isApproval, isReplyTo, liveFallback, livePrompt, parseDraftReply, type FeedbackMessage } from "./feedback.ts"
 import {
   ACTION,
   SHORTCUT,
@@ -64,6 +64,7 @@ export type SlackBotOptions = {
   coderRepos?: string[]
   coderChannel?: string
   linearKey?: string
+  deployedHas?: (sha: string) => Promise<boolean>
   cardThread?: (id: string, search?: boolean) => Promise<{ ts: string } | undefined>
   claimThread?: (id: string, channel: string, ts: string) => void
   feedbackChannel?: string
@@ -386,6 +387,9 @@ export class SlackBot {
     this.botUserId = auth?.user_id
     if (this.options.feedbackChannel) await this.client.conversations.join({ channel: this.options.feedbackChannel }).catch(() => {})
     for (const schedule of this.options.store.schedules()) this.register(schedule)
+    for (const [key, suggestion] of this.options.store.suggestions()) {
+      if (suggestion.merged && !suggestion.live) void this.announceLive(key, true)
+    }
   }
 
   async stop() {
@@ -1577,19 +1581,29 @@ export class SlackBot {
     if (!found) return
     const [key, suggestion] = found
     if (suggestion.merged) return
-    this.options.store.setSuggestion(key, { ...suggestion, merged: true })
+    const pr = event.vars["pr.link"] ?? event.vars["pr.url"] ?? "the pull request"
+    this.options.store.setSuggestion(key, { ...suggestion, merged: true, mergeSha: event.vars["pr.merge_sha"], mergedPr: pr })
+    await this.announceLive(key, false)
+  }
+
+  private async announceLive(key: string, started: boolean) {
+    const suggestion = this.options.store.suggestion(key)
+    if (!suggestion?.merged || suggestion.live) return
+    const live = suggestion.mergeSha && this.options.deployedHas ? await this.options.deployedHas(suggestion.mergeSha).catch(() => false) : started
+    if (!live) return
+    this.options.store.setSuggestion(key, { ...suggestion, live: true })
     const cut = key.indexOf(":")
     const channel = key.slice(0, cut)
     const threadTs = key.slice(cut + 1)
-    const pr = event.vars["pr.link"] ?? event.vars["pr.url"] ?? "the pull request"
+    const pr = suggestion.mergedPr ?? "the pull request"
     const msg: Incoming = { channel, threadTs, user: suggestion.author, text: "" }
     this.submit(
       key,
       msg,
       async () => {
-        const result = await this.quietTurn(key, suggestion.author, mergedPrompt({ author: suggestion.author, pr, card: event.issueId! })).catch(() => undefined)
+        const result = await this.quietTurn(key, suggestion.author, livePrompt({ author: suggestion.author, pr, card: suggestion.card ?? "" })).catch(() => undefined)
         const text = result && !result.error && result.text ? parseDraftReply(result.text).message : ""
-        await this.postMessage(channel, threadTs, text || `<@${suggestion.author}> ${pr} is merged: I just taught myself a new trick. It goes live with my next deploy. :sparkles:`)
+        await this.postMessage(channel, threadTs, text || liveFallback(suggestion.author, pr))
       },
       false,
     )

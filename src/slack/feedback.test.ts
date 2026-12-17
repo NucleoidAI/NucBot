@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test"
-import { cardDescription, cardTitle, draftPrompt, featureRequest, feedbackKind, isApproval, isReplyTo, mentionedUsers, mergedPrompt, parseDraftReply, slackToMarkdown } from "./feedback.ts"
+import { cardDescription, cardTitle, draftPrompt, featureRequest, feedbackKind, isApproval, isReplyTo, liveFallback, livePrompt, mentionedUsers, parseDraftReply, slackToMarkdown } from "./feedback.ts"
 
 test("top-level messages from people are suggestions, #feature ones feature requests", () => {
   expect(feedbackKind({ ts: "1.1", user: "U1", text: "Let the mentor summarize Granola meetings" })).toBe("suggestion")
@@ -67,7 +67,8 @@ test("prompts ask for English cards in the person's language and a playful merge
   expect(prompt).toContain("<@U1>")
   expect(prompt).toContain("in English")
   expect(prompt).toContain("> PR'ları da göster")
-  expect(mergedPrompt({ author: "U1", pr: "<u|#9>", card: "GRE-9" })).toContain("playful")
+  expect(livePrompt({ author: "U1", pr: "<u|#9>", card: "GRE-9" })).toContain("live")
+  expect(liveFallback("U1", "<u|#9>")).toStartWith("<@U1> <u|#9> is live")
 })
 
 test("a suggestion's Slack text becomes plain markdown for the card", () => {

@@ -42,6 +42,9 @@ export type Suggestion = {
   card?: string
   cardUrl?: string
   merged?: boolean
+  mergeSha?: string
+  mergedPr?: string
+  live?: boolean
   updatedAt: number
 }
 
@@ -100,6 +103,10 @@ export class Store {
   suggestionForCard(card: string): [string, Suggestion] | undefined {
     const found = Object.entries(this.state.suggestions).find(([, s]) => s.card === card)
     return found ? [found[0], structuredClone(found[1])] : undefined
+  }
+
+  suggestions(): [string, Suggestion][] {
+    return Object.entries(this.state.suggestions).map(([key, s]) => [key, structuredClone(s)])
   }
 
   setSuggestion(key: string, value: Omit<Suggestion, "updatedAt">) {

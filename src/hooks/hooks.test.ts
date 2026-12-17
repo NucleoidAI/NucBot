@@ -90,13 +90,14 @@ test("pull request events come from what changed since the last look", () => {
   expect(prEvents(pr({ commits: { nodes: [{ commit: { oid: "abc", statusCheckRollup: { state: "FAILURE" } } }] } }), later, ci, KEYS, true)).toEqual([])
 
   const reviewed = prEvents(
-    pr({ reviews: { nodes: [{ id: "r1", state: "APPROVED", submittedAt: "2026-12-14T11:05:00Z", author: { login: "mehmet" } }] }, merged: true, state: "MERGED", mergedAt: "2026-12-14T11:10:00Z", mergedBy: { login: "ayse" } }),
+    pr({ reviews: { nodes: [{ id: "r1", state: "APPROVED", submittedAt: "2026-12-14T11:05:00Z", author: { login: "mehmet" } }] }, merged: true, state: "MERGED", mergedAt: "2026-12-14T11:10:00Z", mergedBy: { login: "ayse" }, mergeCommit: { oid: "f00d" } }),
     later,
     ci,
     KEYS,
     true,
   )
   expect(reviewed.map((e) => e.type).sort()).toEqual(["pr.approved", "pr.merged"])
+  expect(reviewed.find((e) => e.type === "pr.merged")!.vars["pr.merge_sha"]).toBe("f00d")
 
   const baseline: Record<string, string> = {}
   expect(prEvents(pr({ commits: { nodes: [{ commit: { oid: "x", statusCheckRollup: { state: "SUCCESS" } } }] } }), later, baseline, KEYS, false)).toEqual([])
