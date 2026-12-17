@@ -159,6 +159,8 @@ A hook posts to Slack when something happens on GitHub or Linear, for example "w
 
 When a pull request that is not a draft opens for a card, NucBot moves the card to In Review, unless it is already there, further along the board, done or canceled.
 
+On the pull requests NucBot opened itself, the coder answers by itself: when someone asks for changes, when Copilot reviews it, or when it conflicts with its base branch, NucBot says so in the card's thread and runs `/fix` there, which addresses the review and merges the base branch in to resolve the conflicts (never rebasing or force-pushing). It does this at most 5 times for one pull request, once for each review and once for each conflicting commit. `NUCBOT_AUTO_FIX=false` turns it off; `@nucbot /fix <pull request>` in the card's thread still works.
+
 Messages can use Slack emoji, the workspace's own included: the editor previews them and refuses a name Slack does not know. Custom emoji need the `emoji:read` scope; without it the preview shows them as `:name:` and does not check them. Watching channels needs the `channels:history` and `groups:history` scopes and the `message.channels` and `message.groups` events (in `deploy/slack-manifest.yml`; reinstall the Slack app after adding them). Repositories are those of `NUCBOT_GITHUB_OWNERS`, or every account and organization NucBot's GitHub account belongs to. Hooks, the threads NucBot knows and the last 200 deliveries are kept in `$NUCBOT_DATA_DIR/hooks.json`, readable by the service only. The first check only takes note of where things stand, so turning NucBot on does not post about the past; after a restart it catches up on up to 6 hours.
 
 The admin UI can widen what an agent may do (for example let the coder run more shell commands), so give the admin token only to people trusted with that.
@@ -322,6 +324,7 @@ deploy/       Slack app manifest, VM install script
 | `NUCBOT_FEEDBACK_CHANNEL`                                   | Channel ID where a 👍, ok or nice emoji on a suggestion starts writing it up as a card for NucBot; unset turns it off           |
 | `NUCBOT_FEEDBACK_REPO`, `NUCBOT_FEEDBACK_TEAM`, `NUCBOT_FEEDBACK_LABEL` | Repository the suggestions change (default `NucleoidAI/NucBot`), Linear team key of their cards (default the only team) and label (default `NucBot Feature`) |
 | `NUCBOT_AUTO_UPDATE`, `NUCBOT_UPDATE_BRANCH`                            | `true` installs the timer that deploys every merge to the branch (default `main`) by itself; read by `deploy/install.sh`                                     |
+| `NUCBOT_AUTO_FIX`                                                       | `false` stops NucBot from running `/fix` by itself on its pull requests that get a review or conflict                                                        |
 | `NUCBOT_TZ`                                                 | Time zone for Slack schedules (default `Europe/Istanbul`)                                                  |
 | `NUCBOT_AGENT_UID`, `NUCBOT_AGENT_GID`, `NUCBOT_AGENT_HOME` | User the agent server runs as (set by `deploy/install.sh`)                                                 |
 | `LINEAR_API_KEY`                                            | Linear API key; enables the Linear tools                                                                   |

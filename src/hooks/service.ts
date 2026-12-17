@@ -5,7 +5,7 @@ import type { GitHubAccount } from "../github/account.ts"
 import type { Team } from "../server/team.ts"
 import { EVENTS, eventInfo, render, SAMPLE_VARS, type HookEvent } from "./catalog.ts"
 import { emojiViews, unknownEmoji, unknownEmojiMessage, type CustomEmoji, type EmojiView } from "./emoji.ts"
-import { accountOwners, isoMinute, issueActivity, prEvents, searchPullRequests, waitingEvent } from "./github.ts"
+import { accountOwners, fixReasons, isoMinute, issueActivity, issueIdOf, prEvents, searchPullRequests, waitingEvent } from "./github.ts"
 import { checkHook, matches, type Hook, type HookInput } from "./hook.ts"
 import { cardsIn, idleEvent, idleIssues, issueByIdentifier, issueEvents, issueVars, moveToState, recentIssues } from "./linear.ts"
 import { isWeekend, latest, quietEvent, workingMs } from "./quiet.ts"
@@ -56,6 +56,7 @@ type State = {
   cursors: { github?: number; linear?: number }
   log: LogEntry[]
   nudged: Record<string, number>
+  fixes: Record<string, { count: number; reviews?: string[]; conflict?: string; at: number }>
 }
 
 const OVERLAP_MS = 2 * 60_000
@@ -68,9 +69,13 @@ const SEARCH_MAX_DAYS = 365
 const SEARCH_PAGES = 25
 const REVIEW_STATE = "In Review"
 const QUIET_STATE = "In Progress"
+const MAX_FIXES = 5
+
+export type FixRequest = { card: string; url: string; reason: string }
 
 export type HooksOptions = {
   onEvent?: (event: HookEvent) => void | Promise<void>
+  fix?: (request: FixRequest) => Promise<unknown>
   file: string
   bot: HookBot
   github: GitHubAccount
@@ -106,7 +111,7 @@ export class Hooks {
   readonly status: { github: SourceStatus; linear: SourceStatus } = { github: { enabled: false }, linear: { enabled: false } }
 
   constructor(private readonly options: HooksOptions) {
-    this.state = { nextId: 1, hooks: [], threads: {}, said: {}, fired: {}, ci: {}, cursors: {}, log: [], nudged: {} }
+    this.state = { nextId: 1, hooks: [], threads: {}, said: {}, fired: {}, ci: {}, cursors: {}, log: [], nudged: {}, fixes: {} }
     if (existsSync(options.file)) Object.assign(this.state, JSON.parse(readFileSync(options.file, "utf8")) as Partial<State>)
   }
 
@@ -284,6 +289,7 @@ export class Hooks {
       await this.dispatch(events)
       for (const event of events) await Promise.resolve(this.options.onEvent?.(event)).catch(() => {})
       await this.reviewOpened(events)
+      await this.autoFix(token, owners, since, now).catch((err: unknown) => console.warn(`Could not look for pull requests to fix: ${err instanceof Error ? err.message : String(err)}`))
       this.save()
     } catch (err) {
       this.status.github = { ...this.status.github, enabled: true, error: err instanceof Error ? err.message : String(err) }
@@ -447,6 +453,36 @@ export class Hooks {
       events.push(stalledEvent(id, said, now))
     }
     return events
+  }
+
+  private async autoFix(token: string, owners: string[], since: number, now: number) {
+    const fix = this.options.fix
+    if (!fix) return
+    const login = await this.options.github.login().catch(() => undefined)
+    if (!login) return
+    for (const [ref, entry] of Object.entries(this.state.fixes)) if (now - entry.at > FIRED_TTL_MS) delete this.state.fixes[ref]
+    for (const owner of owners) {
+      for (const pr of await searchPullRequests(token, `is:pr is:open author:${login} user:${owner}`, 2)) {
+        const ref = `${pr.repository.nameWithOwner}#${pr.number}`
+        const entry = this.state.fixes[ref] ?? { count: 0, at: now }
+        const { reasons, reviews, conflict } = fixReasons(pr, since, login, this.teamKeys, entry)
+        if (!reasons.length) continue
+        const handled = { reviews: [...(entry.reviews ?? []), ...reviews].slice(-50), conflict: conflict ?? entry.conflict }
+        if (entry.count >= MAX_FIXES) {
+          if (entry.count === MAX_FIXES) console.warn(`${ref}: not starting /fix again, it ran ${MAX_FIXES} times`)
+          this.state.fixes[ref] = { ...entry, ...handled, count: entry.count + 1, at: now }
+          continue
+        }
+        this.state.fixes[ref] = { ...handled, count: entry.count + 1, at: now }
+        const issueId = issueIdOf(pr, this.teamKeys)
+        if (!issueId) continue
+        const reason = reasons.join(" and ")
+        console.log(`${issueId}: starting /fix on ${pr.url}: ${reason}`)
+        void Promise.resolve(fix({ card: issueId, url: pr.url, reason })).catch((err: unknown) =>
+          console.warn(`Could not start /fix on ${pr.url}: ${err instanceof Error ? err.message : String(err)}`),
+        )
+      }
+    }
   }
 
   private async reviewOpened(events: HookEvent[]) {

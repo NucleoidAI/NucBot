@@ -963,6 +963,21 @@ export class SlackBot {
     return ts
   }
 
+  async fixPullRequest(request: { card: string; url: string; reason: string }) {
+    const { linearKey, coderEngine } = this.options
+    if (!linearKey || !coderEngine) return
+    const card = await cardByIdentifier(linearKey, request.card)
+    if (!card) throw new Error(`Could not read ${request.card} from Linear`)
+    const home = await this.cardHome(card)
+    if (!home) throw new Error("NUCBOT_CODER_CHANNEL is not set")
+    const parsed = await this.interpret(`/fix ${request.url} (${request.reason})`)
+    if ("error" in parsed) throw new Error(parsed.error)
+    const key = `${home.channel}:${home.threadTs}`
+    await this.postMessage(home.channel, home.threadTs, `:wrench: <${request.url}|The pull request>: ${request.reason}. The coder is on it.`)
+    const msg: Incoming = { channel: home.channel, threadTs: home.threadTs, user: "github", text: parsed.text }
+    this.submit(key, msg, () => this.runCard(key, msg, card, parsed.command))
+  }
+
   async startCard(card: Card) {
     void this.startInHome(card).catch((err: unknown) => console.warn(`Could not start the coder on ${card.identifier}: ${err instanceof Error ? err.message : String(err)}`))
   }
