@@ -3,6 +3,7 @@ import { Cron } from "croner"
 import type { WebClient } from "@slack/web-api"
 import type { Command, OpencodeClient } from "@opencode-ai/sdk/v2"
 import type { Engine } from "../engine.ts"
+import { waitFor } from "../core/wait.ts"
 import { runTurn, type PermissionReply, type PermissionRequest, type ToolStep, type TurnResult } from "../core/turn.ts"
 import { RepoNotAccessible, type RepoRef } from "../github/account.ts"
 import { findRepoCandidates, parseRepo, repoKey, type RepoCache } from "../server/repos.ts"
@@ -14,7 +15,7 @@ import type { SlackPerson, Team } from "../server/team.ts"
 import type { SlackMessage } from "../hooks/threads.ts"
 import { importItems, type ImportResult } from "../hooks/service.ts"
 import { assignIssue, createCard, issueByIdentifier, linearViewer, startIssue } from "../hooks/linear.ts"
-import { cardDescription, cardTitle, draftPrompt, featureRequest, feedbackKind, isApproval, isReplyTo, mergedPrompt, parseDraftReply, type FeedbackMessage } from "./feedback.ts"
+import { cardDescription, cardTitle, draftPrompt, mentionedUsers, slackToMarkdown, featureRequest, feedbackKind, isApproval, isReplyTo, mergedPrompt, parseDraftReply, type FeedbackMessage } from "./feedback.ts"
 import {
   ACTION,
   SHORTCUT,
@@ -63,7 +64,7 @@ export type SlackBotOptions = {
   coderRepos?: string[]
   coderChannel?: string
   linearKey?: string
-  cardThread?: (id: string) => Promise<{ ts: string } | undefined>
+  cardThread?: (id: string, search?: boolean) => Promise<{ ts: string } | undefined>
   claimThread?: (id: string, channel: string, ts: string) => void
   feedbackChannel?: string
   feedbackRepo?: string
@@ -114,6 +115,10 @@ export const SLACK_AGENTS: Record<string, string> = {
 const CODER = "nucbot-coder"
 
 const APPROVAL_MS = 20 * 60_000
+
+const LINEAR_POST_WAIT_MS = 2 * 60_000
+
+const LINEAR_POST_CHECK_MS = 10_000
 
 const CARD_COMMANDS = ["stale", "idle"]
 
@@ -700,7 +705,11 @@ export class SlackBot {
   private async cardHome(card: Card): Promise<{ channel: string; threadTs: string } | undefined> {
     const channel = this.options.coderChannel
     if (!channel) return undefined
-    const known = await this.options.cardThread?.(card.identifier).catch(() => undefined)
+    const lookup = this.options.cardThread
+    let searched = false
+    const known = lookup
+      ? await waitFor(() => lookup(card.identifier, !searched).finally(() => (searched = true)), { timeoutMs: LINEAR_POST_WAIT_MS, everyMs: LINEAR_POST_CHECK_MS })
+      : undefined
     if (known) return { channel, threadTs: known.ts }
     const ts = await this.postMessage(channel, undefined, `:hammer_and_wrench: ${cardLink(card)}`)
     if (!ts) return undefined
@@ -951,6 +960,10 @@ export class SlackBot {
   }
 
   async startCard(card: Card) {
+    void this.startInHome(card).catch((err: unknown) => console.warn(`Could not start the coder on ${card.identifier}: ${err instanceof Error ? err.message : String(err)}`))
+  }
+
+  private async startInHome(card: Card) {
     const home = await this.cardHome(card)
     if (!home) throw new Error("NUCBOT_CODER_CHANNEL is not set")
     const key = `${home.channel}:${home.threadTs}`
@@ -1532,7 +1545,10 @@ export class SlackBot {
         throw err
       })
       const res = await this.client.conversations.history({ channel, latest: threadTs, oldest: threadTs, inclusive: true, limit: 1 }).catch(() => undefined)
-      const original = (res?.messages?.[0] as FeedbackMessage | undefined)?.text ?? ""
+      const raw = (res?.messages?.[0] as FeedbackMessage | undefined)?.text ?? ""
+      const ids = mentionedUsers(raw)
+      const names = Object.fromEntries(await Promise.all(ids.map(async (id) => [id, await this.userName(id)] as const)))
+      const original = slackToMarkdown(raw, names)
       const [viewer, author, approver, link] = await Promise.all([this.viewer, this.userName(suggestion.author), this.userName(suggestion.approver), this.permalink(channel, threadTs)])
       const card = await createCard(linearKey, {
         team: this.options.feedbackTeam,

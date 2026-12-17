@@ -144,8 +144,8 @@ async function main() {
     coderChannel: process.env.NUCBOT_CODER_CHANNEL || undefined,
     linearKey: process.env.LINEAR_API_KEY || undefined,
     land: new Land(parseLandTargets(process.env.NUCBOT_LAND_WORKFLOWS), () => github.token()),
-    cardThread: (id): Promise<{ ts: string } | undefined> =>
-      process.env.NUCBOT_CODER_CHANNEL ? hooks.threadIn(process.env.NUCBOT_CODER_CHANNEL, id) : Promise.resolve(undefined),
+    cardThread: (id, search): Promise<{ ts: string } | undefined> =>
+      process.env.NUCBOT_CODER_CHANNEL ? hooks.threadIn(process.env.NUCBOT_CODER_CHANNEL, id, search) : Promise.resolve(undefined),
     claimThread: (id, channel, ts) => hooks.claimThread(channel, id, ts),
     feedbackChannel: process.env.NUCBOT_FEEDBACK_CHANNEL || undefined,
     feedbackRepo: process.env.NUCBOT_FEEDBACK_REPO || undefined,

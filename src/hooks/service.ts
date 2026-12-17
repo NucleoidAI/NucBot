@@ -203,9 +203,10 @@ export class Hooks {
       .slice(0, limit)
   }
 
-  async threadIn(channel: string, id: string): Promise<ThreadRef | undefined> {
+  async threadIn(channel: string, id: string, search = true): Promise<ThreadRef | undefined> {
     const known = this.state.threads[id]
     if (known?.channel === channel) return known
+    if (!search) return undefined
     const found = await this.search(channel, id)
     if (found?.channel !== channel) return undefined
     this.save()

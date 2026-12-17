@@ -37,8 +37,26 @@ function quote(text: string): string {
   return text
     .trim()
     .split("\n")
-    .map((l) => `> ${l}`)
+    .map((l) => (l.trim() ? `> ${l}` : ">"))
     .join("\n")
+}
+
+export function mentionedUsers(text: string): string[] {
+  return [...new Set([...text.matchAll(/<@([A-Z0-9]+)(?:\|[^>]*)?>/g)].map((m) => m[1]!))]
+}
+
+export function slackToMarkdown(text: string, names: Record<string, string> = {}): string {
+  return text
+    .replace(/<@([A-Z0-9]+)(?:\|([^>]*))?>/g, (_, id: string, label?: string) => `@${names[id] ?? label ?? id}`)
+    .replace(/<#[A-Z0-9]+\|([^>]*)>/g, (_, name: string) => `#${name}`)
+    .replace(/<#([A-Z0-9]+)>/g, (_, id: string) => `#${id}`)
+    .replace(/<!(here|channel|everyone)(?:\|[^>]*)?>/g, (_, who: string) => `@${who}`)
+    .replace(/<!subteam\^[A-Z0-9]+\|([^>]*)>/g, (_, name: string) => name)
+    .replace(/<((?:https?|mailto):[^>|]+)\|([^>]*)>/g, (_, url: string, label: string) => `[${label}](${url})`)
+    .replace(/<((?:https?|mailto):[^>]+)>/g, (_, url: string) => url)
+    .replace(/&lt;/g, "<")
+    .replace(/&gt;/g, ">")
+    .replace(/&amp;/g, "&")
 }
 
 export function draftPrompt(input: { text: string; author: string; repo: string }): string {
