@@ -14,7 +14,7 @@ import type { SlackPerson, Team } from "../server/team.ts"
 import type { SlackMessage } from "../hooks/threads.ts"
 import { importItems, type ImportResult } from "../hooks/service.ts"
 import { assignIssue, createCard, issueByIdentifier, linearViewer, startIssue } from "../hooks/linear.ts"
-import { featureRequest, feedbackKind, isApproval, suggestionDescription, suggestionTitle, type FeedbackMessage } from "./feedback.ts"
+import { cardDescription, cardTitle, draftPrompt, featureRequest, feedbackKind, isApproval, isReplyTo, mergedPrompt, parseDraftReply, type FeedbackMessage } from "./feedback.ts"
 import {
   ACTION,
   SHORTCUT,
@@ -26,6 +26,8 @@ import {
   cardBlocks,
   cardIdentifiers,
   decodeOrigin,
+  draftBlocks,
+  draftClosed,
   featureText,
   featureView,
   landView,
@@ -485,6 +487,7 @@ export class SlackBot {
   private async handle(key: string, msg: Incoming) {
     const { store, repos, engine } = this.options
     const channelAgent = () => store.channelAgent(msg.channel) ?? this.options.agent
+    if (msg.text && store.suggestion(key)?.state === "drafting") return this.draft(key, msg.text)
     if (!msg.text || /^help$/i.test(msg.text)) return this.reply(msg, help(channelAgent()))
 
     const agentCommand = msg.text.match(/^agent(?:\s+(\S+))?$/i)
@@ -695,8 +698,6 @@ export class SlackBot {
   }
 
   private async cardHome(card: Card): Promise<{ channel: string; threadTs: string } | undefined> {
-    const home = this.options.store.cardHome(card.identifier)
-    if (home) return home
     const channel = this.options.coderChannel
     if (!channel) return undefined
     const known = await this.options.cardThread?.(card.identifier).catch(() => undefined)
@@ -1420,6 +1421,16 @@ export class SlackBot {
   }
 
   private async feedbackMessage(message: FeedbackMessage & { channel: string }, team?: string) {
+    const parent = isReplyTo(message)
+    if (parent) {
+      const key = `${message.channel}:${parent}`
+      const suggestion = this.options.store.suggestion(key)
+      if (suggestion?.state !== "drafting" || message.user !== suggestion.author) return
+      if (this.botUserId && (message.text ?? "").includes(`<@${this.botUserId}>`)) return
+      const msg: Incoming = { channel: message.channel, threadTs: parent, user: message.user!, team, text: message.text ?? "" }
+      this.submit(key, msg, () => this.draft(key, msg.text), false)
+      return
+    }
     if (feedbackKind(message, this.botUserId) !== "feature") return
     const request = featureRequest(message.text ?? "")
     if (!request) return
@@ -1430,47 +1441,142 @@ export class SlackBot {
     this.submit(key, msg, () => this.handle(key, msg))
   }
 
+  private feedbackRepo(): string {
+    return this.options.feedbackRepo ?? "NucleoidAI/NucBot"
+  }
+
   private async approveSuggestion(ts: string, approver: string) {
     const channel = this.options.feedbackChannel
     if (!channel) return
     const key = `${channel}:${ts}`
-    if (this.options.store.suggestionCard(key) || this.approving.has(key)) return
+    if (this.options.store.suggestion(key) || this.approving.has(key)) return
     this.approving.add(key)
-    const say = (text: string) => this.postMessage(channel, ts, text).catch(() => undefined)
     try {
       const res = await this.client.conversations.history({ channel, latest: ts, oldest: ts, inclusive: true, limit: 1 }).catch(() => undefined)
       const message = res?.messages?.[0] as FeedbackMessage | undefined
-      if (!message || message.ts !== ts || feedbackKind(message, this.botUserId) !== "suggestion") return
-      const linearKey = this.options.linearKey
-      if (!linearKey || !this.options.coderEngine || !this.options.coderChannel) {
-        await say("✘ I cannot work on suggestions on this server: the coder needs `LINEAR_API_KEY`, a GitHub login and `NUCBOT_CODER_CHANNEL`.")
-        return
-      }
+      if (!message || message.ts !== ts || feedbackKind(message, this.botUserId) !== "suggestion" || this.options.store.suggestion(key)) return
+      this.options.store.setSuggestion(key, { author: message.user!, approver, state: "drafting" })
+      const msg: Incoming = { channel, threadTs: ts, user: message.user!, text: message.text ?? "" }
+      this.submit(key, msg, () => this.draft(key, draftPrompt({ text: message.text ?? "", author: message.user!, repo: this.feedbackRepo() })), false)
+    } finally {
+      this.approving.delete(key)
+    }
+  }
+
+  private async quietTurn(key: string, user: string, text: string): Promise<TurnResult> {
+    const { store, repos, engine } = this.options
+    const agent = SLACK_AGENTS.mentor!
+    const directory = await repos.scratch()
+    const client = engine.clientFor(directory)
+    let thread = store.thread(key)
+    if (!thread || thread.directory !== directory) {
+      const created = await client.session.create({ title: "Slack: NucBot suggestion" })
+      if (!created.data) throw new Error("Could not create a session")
+      thread = { sessionID: created.data.id, directory, updatedAt: Date.now() }
+    }
+    store.setThread(key, { ...thread, agent, updatedAt: Date.now() })
+    const context = this.options.team ? this.options.team.context(user, await this.userName(user)) : undefined
+    return runTurn(engine, client, { sessionID: thread.sessionID, text, agent, context })
+  }
+
+  private async draft(key: string, text: string) {
+    const { store } = this.options
+    const suggestion = store.suggestion(key)
+    if (suggestion?.state !== "drafting") return
+    const cut = key.indexOf(":")
+    const channel = key.slice(0, cut)
+    const threadTs = key.slice(cut + 1)
+    const note = await this.postMessage(channel, threadTs, ":pencil2: Writing it up as a card…").catch(() => undefined)
+    const show = async (message: string) => {
+      if (note) await this.client.chat.update({ channel, ts: note, text: message }).catch(() => {})
+      else await this.postMessage(channel, threadTs, message).catch(() => {})
+    }
+    const result = await this.quietTurn(key, suggestion.author, text).catch((err: unknown) => ({ error: err instanceof Error ? err.message : String(err), text: "" }))
+    if (result.error || !result.text) {
+      await show(`✘ I could not write the card: ${result.error ?? "no answer"}. Answer here to try again.`)
+      return
+    }
+    const reply = parseDraftReply(result.text)
+    if (reply.message) await show(reply.message)
+    else if (note) await this.client.chat.delete({ channel, ts: note }).catch(() => {})
+    if (reply.status === "draft") {
+      if (suggestion.draft?.ts)
+        await this.client.chat
+          .update({ channel, ts: suggestion.draft.ts, ...draftClosed(suggestion.draft.title, suggestion.draft.description, "Replaced by the draft below.") })
+          .catch(() => {})
+      const posted = await this.client.chat
+        .postMessage({ channel, thread_ts: threadTs, ...draftBlocks(key, cardTitle(reply.title), reply.description, suggestion.author) })
+        .catch(() => undefined)
+      store.setSuggestion(key, { ...suggestion, draft: { title: cardTitle(reply.title), description: reply.description, ts: posted?.ts } })
+    } else if (reply.status === "confirmed" && suggestion.draft) {
+      await this.openSuggestionCard(key)
+    }
+  }
+
+  private async openSuggestionCard(key: string) {
+    const { store } = this.options
+    const suggestion = store.suggestion(key)
+    if (suggestion?.state !== "drafting" || !suggestion.draft) return
+    const cut = key.indexOf(":")
+    const channel = key.slice(0, cut)
+    const threadTs = key.slice(cut + 1)
+    const say = (text: string) => this.postMessage(channel, threadTs, text).catch(() => undefined)
+    const linearKey = this.options.linearKey
+    if (!linearKey || !this.options.coderEngine || !this.options.coderChannel) {
+      await say("✘ I cannot open cards for the coder on this server: it needs `LINEAR_API_KEY`, a GitHub login and `NUCBOT_CODER_CHANNEL`.")
+      return
+    }
+    try {
       this.viewer ??= linearViewer(linearKey).catch((err: unknown) => {
         this.viewer = undefined
         throw err
       })
-      const [viewer, author, approverName, link] = await Promise.all([this.viewer, this.userName(message.user!), this.userName(approver), this.permalink(channel, ts)])
-      const repo = this.options.feedbackRepo ?? "NucleoidAI/NucBot"
+      const res = await this.client.conversations.history({ channel, latest: threadTs, oldest: threadTs, inclusive: true, limit: 1 }).catch(() => undefined)
+      const original = (res?.messages?.[0] as FeedbackMessage | undefined)?.text ?? ""
+      const [viewer, author, approver, link] = await Promise.all([this.viewer, this.userName(suggestion.author), this.userName(suggestion.approver), this.permalink(channel, threadTs)])
       const card = await createCard(linearKey, {
         team: this.options.feedbackTeam,
-        title: suggestionTitle(message.text ?? ""),
-        description: suggestionDescription({ text: message.text ?? "", author, approver: approverName, link, repo }),
+        title: suggestion.draft.title,
+        description: cardDescription({ description: suggestion.draft.description, text: original, author, approver, link, repo: this.feedbackRepo() }),
         label: this.options.feedbackLabel ?? "NucBot Feature",
         assignee: viewer.id,
       })
-      this.options.store.setSuggestionCard(key, card.identifier, { channel, threadTs: ts })
-      this.options.claimThread?.(card.identifier, channel, ts)
-      this.cardUrls.set(card.identifier, card.url)
+      store.setSuggestion(key, { ...suggestion, state: "carded", card: card.identifier, cardUrl: card.url })
       await startIssue(linearKey, card.identifier)
+      if (suggestion.draft.ts)
+        await this.client.chat
+          .update({ channel, ts: suggestion.draft.ts, ...draftClosed(suggestion.draft.title, suggestion.draft.description, `Opened as <${card.url}|${card.identifier}>.`) })
+          .catch(() => {})
       await say(
-        `<@${approver}> approved this suggestion. I opened <${card.url}|${card.identifier}> for it, assigned to NucBot and in progress: the coder starts in this thread within a minute and posts the pull request here.`,
+        `:hammer_and_wrench: Opened <${card.url}|${card.identifier}>, assigned to NucBot and in progress. The coder picks it up in <#${this.options.coderChannel}> within a minute, and I'll be back here when it is merged.`,
       )
     } catch (err) {
-      await say(`✘ I could not start on this suggestion: ${err instanceof Error ? err.message : String(err)}`)
-    } finally {
-      this.approving.delete(key)
+      await say(`✘ I could not open the card: ${err instanceof Error ? err.message : String(err)}`)
     }
+  }
+
+  async githubEvent(event: { type: string; issueId?: string; vars: Record<string, string> }) {
+    if (event.type !== "pr.merged" || !event.issueId) return
+    const found = this.options.store.suggestionForCard(event.issueId)
+    if (!found) return
+    const [key, suggestion] = found
+    if (suggestion.merged) return
+    this.options.store.setSuggestion(key, { ...suggestion, merged: true })
+    const cut = key.indexOf(":")
+    const channel = key.slice(0, cut)
+    const threadTs = key.slice(cut + 1)
+    const pr = event.vars["pr.link"] ?? event.vars["pr.url"] ?? "the pull request"
+    const msg: Incoming = { channel, threadTs, user: suggestion.author, text: "" }
+    this.submit(
+      key,
+      msg,
+      async () => {
+        const result = await this.quietTurn(key, suggestion.author, mergedPrompt({ author: suggestion.author, pr, card: event.issueId! })).catch(() => undefined)
+        const text = result && !result.error && result.text ? parseDraftReply(result.text).message : ""
+        await this.postMessage(channel, threadTs, text || `<@${suggestion.author}> ${pr} is merged: I just taught myself a new trick. It goes live with my next deploy. :sparkles:`)
+      },
+      false,
+    )
   }
 
   private async openLandForm(trigger: string, origin: Origin) {
@@ -1555,6 +1661,17 @@ export class SlackBot {
 
     app.action(ACTION.link, async ({ ack }) => {
       await ack()
+    })
+
+    app.action<BlockAction<ButtonAction>>(ACTION.suggestion, async ({ ack, action, body, respond }) => {
+      await ack()
+      const key = action.value ?? ""
+      const suggestion = this.options.store.suggestion(key)
+      if (suggestion?.state !== "drafting" || !suggestion.draft) return tell(respond, "This draft is no longer open.")
+      if (body.user.id !== suggestion.author) return tell(respond, `Only <@${suggestion.author}>, who made the suggestion, can open the card.`)
+      const cut = key.indexOf(":")
+      const msg: Incoming = { channel: key.slice(0, cut), threadTs: key.slice(cut + 1), user: body.user.id, team: body.team?.id, text: "" }
+      this.submit(key, msg, () => this.openSuggestionCard(key), false)
     })
 
     app.action<BlockAction<OverflowAction>>(ACTION.card, async ({ ack, action, body, respond }) => {

@@ -7,6 +7,7 @@ export const ACTION = {
   link: "nucbot_link",
   card: "nucbot_card",
   permission: "nucbot_permission",
+  suggestion: "nucbot_suggestion_card",
 } as const
 
 export const SHORTCUT = {
@@ -157,6 +158,30 @@ export function parsePermissionChoice(value: string): { id: string; reply: "once
   const reply = value.slice(cut + 1)
   if (cut <= 0 || !["once", "always", "reject"].includes(reply)) return undefined
   return { id: value.slice(0, cut), reply: reply as "once" | "always" | "reject" }
+}
+
+export function draftBlocks(key: string, title: string, description: string, author: string): { text: string; blocks: types.KnownBlock[] } {
+  return {
+    text: `Draft card: ${title}`,
+    blocks: [
+      { type: "section", text: { type: "mrkdwn", text: `*${escape(clip(title, 200))}*\n${escape(clip(description, 2800))}` } },
+      {
+        type: "actions",
+        elements: [{ type: "button", action_id: ACTION.suggestion, text: plain("Create the card"), style: "primary", value: key }],
+      },
+      { type: "context", elements: [{ type: "mrkdwn", text: `<@${author}> can open it, or answer here to change it.` }] },
+    ],
+  }
+}
+
+export function draftClosed(title: string, description: string, note: string): { text: string; blocks: types.KnownBlock[] } {
+  return {
+    text: `Draft card: ${title}`,
+    blocks: [
+      { type: "section", text: { type: "mrkdwn", text: `*${escape(clip(title, 200))}*\n${escape(clip(description, 2800))}` } },
+      { type: "context", elements: [{ type: "mrkdwn", text: note }] },
+    ],
+  }
 }
 
 export function encodeOrigin(origin: Origin): string {

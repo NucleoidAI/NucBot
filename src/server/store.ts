@@ -34,12 +34,20 @@ export type AssistantThread = {
   updatedAt: number
 }
 
-export type CardHome = { channel: string; threadTs: string }
+export type Suggestion = {
+  author: string
+  approver: string
+  state: "drafting" | "carded"
+  draft?: { title: string; description: string; ts?: string }
+  card?: string
+  cardUrl?: string
+  merged?: boolean
+  updatedAt: number
+}
 
 type State = {
   threads: Record<string, ThreadState>
-  cardHomes: Record<string, CardHome>
-  suggestions: Record<string, string>
+  suggestions: Record<string, Suggestion>
   assistantThreads: Record<string, AssistantThread>
   channels: Record<string, string>
   channelAgents: Record<string, string>
@@ -50,7 +58,7 @@ type State = {
 const MAX_THREADS = 5000
 
 export class Store {
-  private state: State = { threads: {}, cardHomes: {}, suggestions: {}, assistantThreads: {}, channels: {}, channelAgents: {}, schedules: [], nextScheduleId: 1 }
+  private state: State = { threads: {}, suggestions: {}, assistantThreads: {}, channels: {}, channelAgents: {}, schedules: [], nextScheduleId: 1 }
   private writing: Promise<void> = Promise.resolve()
 
   constructor(private readonly file: string) {
@@ -58,7 +66,6 @@ export class Store {
       const parsed = JSON.parse(readFileSync(file, "utf8")) as Partial<State>
       this.state = {
         threads: parsed.threads ?? {},
-        cardHomes: parsed.cardHomes ?? {},
         suggestions: parsed.suggestions ?? {},
         assistantThreads: parsed.assistantThreads ?? {},
         channels: parsed.channels ?? {},
@@ -85,17 +92,18 @@ export class Store {
     this.save()
   }
 
-  cardHome(card: string): CardHome | undefined {
-    return this.state.cardHomes[card]
+  suggestion(key: string): Suggestion | undefined {
+    const value = this.state.suggestions[key]
+    return value ? structuredClone(value) : undefined
   }
 
-  suggestionCard(key: string): string | undefined {
-    return this.state.suggestions[key]
+  suggestionForCard(card: string): [string, Suggestion] | undefined {
+    const found = Object.entries(this.state.suggestions).find(([, s]) => s.card === card)
+    return found ? [found[0], structuredClone(found[1])] : undefined
   }
 
-  setSuggestionCard(key: string, card: string, home: CardHome) {
-    this.state.suggestions[key] = card
-    this.state.cardHomes[card] = home
+  setSuggestion(key: string, value: Omit<Suggestion, "updatedAt">) {
+    this.state.suggestions[key] = { ...value, updatedAt: Date.now() }
     this.save()
   }
 

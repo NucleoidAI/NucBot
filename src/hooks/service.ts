@@ -70,6 +70,7 @@ const REVIEW_STATE = "In Review"
 const QUIET_STATE = "In Progress"
 
 export type HooksOptions = {
+  onEvent?: (event: HookEvent) => void | Promise<void>
   file: string
   bot: HookBot
   github: GitHubAccount
@@ -280,6 +281,7 @@ export class Hooks {
       this.state.cursors.github = now
       this.status.github = { enabled: true, at: now, note: owners.join(", ") }
       await this.dispatch(events)
+      for (const event of events) await Promise.resolve(this.options.onEvent?.(event)).catch(() => {})
       await this.reviewOpened(events)
       this.save()
     } catch (err) {

@@ -155,7 +155,7 @@ async function main() {
   await bot.start()
 
   const hookAgents = [SLACK_AGENTS.mentor!, SLACK_AGENTS.docs!]
-  const hooks: Hooks = new Hooks({ file: path.join(dataDir, "hooks.json"), bot, github, team, agents: hookAgents })
+  const hooks: Hooks = new Hooks({ file: path.join(dataDir, "hooks.json"), bot, github, team, agents: hookAgents, onEvent: (event) => bot.githubEvent(event) })
   bot.watchChannels((channel, message) => hooks.observe(channel, message))
   hooks.start()
 

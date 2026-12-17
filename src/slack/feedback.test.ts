@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test"
-import { featureRequest, feedbackKind, isApproval, suggestionDescription, suggestionTitle } from "./feedback.ts"
+import { cardDescription, cardTitle, draftPrompt, featureRequest, feedbackKind, isApproval, isReplyTo, mergedPrompt, parseDraftReply } from "./feedback.ts"
 
 test("top-level messages from people are suggestions, #feature ones feature requests", () => {
   expect(feedbackKind({ ts: "1.1", user: "U1", text: "Let the mentor summarize Granola meetings" })).toBe("suggestion")
@@ -27,11 +27,45 @@ test("thumbs up and emoji named ok or nice approve", () => {
   for (const r of ["-1", "heart", "+100", "broken_heart", "book", "cookie", "smoking", "joker", "+1::skin-tone-9"]) expect(isApproval(r)).toBe(false)
 })
 
-test("a suggestion becomes a card title and description", () => {
-  expect(suggestionTitle("\n  <@U1|halil> wants the <https://x.dev|docs> link\nsecond line")).toBe("NucBot: @halil wants the docs link")
-  expect(suggestionTitle("x".repeat(100))).toBe(`NucBot: ${"x".repeat(79)}…`)
-  const description = suggestionDescription({ text: "a\nb", author: "Ayşe", approver: "Can", link: "https://s/l", repo: "NucleoidAI/NucBot" })
+test("replies from people in a thread point at the suggestion", () => {
+  expect(isReplyTo({ ts: "2.1", thread_ts: "1.1", user: "U1", text: "yes" })).toBe("1.1")
+  expect(isReplyTo({ ts: "1.1", thread_ts: "1.1", user: "U1", text: "root" })).toBeUndefined()
+  expect(isReplyTo({ ts: "2.1", thread_ts: "1.1", bot_id: "B1", text: "bot" })).toBeUndefined()
+  expect(isReplyTo({ ts: "2.1", thread_ts: "1.1", user: "U1", subtype: "message_changed", text: "edit" })).toBeUndefined()
+})
+
+test("the agent's reply splits into the message and its draft", () => {
+  const draft = parseDraftReply('<@U1> Şöyle bir taslak hazırladım, uygun mu?\n\n```json\n{"status":"draft","title":"Show PRs in standups","description":"- list open PRs"}\n```')
+  expect(draft).toEqual({ message: "<@U1> Şöyle bir taslak hazırladım, uygun mu?", status: "draft", title: "Show PRs in standups", description: "- list open PRs" })
+  expect(parseDraftReply('Sorular:\n1. Hangi kanal?\n```json\n{"status":"questions"}\n```')).toEqual({ message: "Sorular:\n1. Hangi kanal?", status: "questions" })
+  expect(parseDraftReply('Tamam!\n```json\n{"status":"confirmed"}\n```')).toEqual({ message: "Tamam!", status: "confirmed" })
+  expect(parseDraftReply('x\n```json\n{"status":"draft","title":"","description":"d"}\n```')).toEqual({ message: "x" })
+  expect(parseDraftReply("x\n```json\nnot json\n```")).toEqual({ message: "x" })
+  expect(parseDraftReply('m\n```json\n{"status":"draft",\n "title":"T",\n "description":"line one\nline \\"two\\"\tend"}\n```')).toEqual({
+    message: "m",
+    status: "draft",
+    title: "T",
+    description: 'line one\nline "two"\tend',
+  })
+  expect(parseDraftReply("just text")).toEqual({ message: "just text" })
+  expect(parseDraftReply('```json\n{"a":1}\n```\nmid\n```json\n{"status":"questions"}\n```').status).toBe("questions")
+})
+
+test("cards are named for NucBot and carry where they came from", () => {
+  expect(cardTitle("Show PRs in standups")).toBe("NucBot: Show PRs in standups")
+  expect(cardTitle("NucBot shows PRs")).toBe("NucBot shows PRs")
+  expect(cardTitle("x".repeat(100)).length).toBe(90)
+  const description = cardDescription({ description: "Do it.", text: "a\nb", author: "Ayşe", approver: "Can", link: "https://s/l", repo: "NucleoidAI/NucBot" })
+  expect(description.startsWith("Do it.")).toBe(true)
+  expect(description).toContain("suggested by Ayşe ([thread](https://s/l)), approved by Can.")
   expect(description).toContain("> a\n> b")
-  expect(description).toContain("Suggested by Ayşe ([Slack](https://s/l)), approved with 👍 by Can.")
   expect(description.endsWith("Repository: NucleoidAI/NucBot")).toBe(true)
+})
+
+test("prompts ask for English cards in the person's language and a playful merge note", () => {
+  const prompt = draftPrompt({ text: "PR'ları da göster", author: "U1", repo: "NucleoidAI/NucBot" })
+  expect(prompt).toContain("<@U1>")
+  expect(prompt).toContain("in English")
+  expect(prompt).toContain("> PR'ları da göster")
+  expect(mergedPrompt({ author: "U1", pr: "<u|#9>", card: "GRE-9" })).toContain("playful")
 })
