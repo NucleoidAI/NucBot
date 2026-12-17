@@ -149,6 +149,45 @@ export async function startIssue(key: string, identifier: string): Promise<strin
   return target.name
 }
 
+export async function createCard(
+  key: string,
+  input: { team?: string; title: string; description: string; label: string; assignee: string },
+): Promise<{ identifier: string; title: string; url: string }> {
+  type Label = { id: string; name: string }
+  const data = await linearQuery<{
+    teams: { nodes: { id: string; key: string; labels: { nodes: Label[] } }[] }
+    issueLabels: { nodes: (Label & { team?: { id: string } | null })[] }
+  }>(
+    key,
+    `query($label: String!) {
+      teams { nodes { id key labels(first: 250) { nodes { id name } } } }
+      issueLabels(filter: { name: { eqIgnoreCase: $label } }, first: 10) { nodes { id name team { id } } }
+    }`,
+    { label: input.label },
+  )
+  const teams = data.teams.nodes
+  const team = input.team ? teams.find((t) => t.key.toLowerCase() === input.team!.toLowerCase()) : teams.length === 1 ? teams[0] : undefined
+  if (!team) throw new Error(input.team ? `Linear has no team ${input.team}` : "Linear has several teams: set NUCBOT_FEEDBACK_TEAM")
+  const wanted = input.label.toLowerCase()
+  let label =
+    team.labels.nodes.find((l) => l.name.toLowerCase() === wanted) ?? data.issueLabels.nodes.find((l) => !l.team || l.team.id === team.id)
+  if (!label) {
+    const made = await linearQuery<{ issueLabelCreate: { success: boolean; issueLabel: Label } }>(
+      key,
+      `mutation($name: String!, $team: String!) { issueLabelCreate(input: { name: $name, teamId: $team }) { success issueLabel { id name } } }`,
+      { name: input.label, team: team.id },
+    )
+    label = made.issueLabelCreate.issueLabel
+  }
+  const created = await linearQuery<{ issueCreate: { success: boolean; issue: { identifier: string; title: string; url: string } } }>(
+    key,
+    `mutation($input: IssueCreateInput!) { issueCreate(input: $input) { success issue { identifier title url } } }`,
+    { input: { teamId: team.id, title: input.title, description: input.description, assigneeId: input.assignee, labelIds: [label.id] } },
+  )
+  if (!created.issueCreate.success) throw new Error("Linear did not create the card")
+  return created.issueCreate.issue
+}
+
 function slack(text: string): string {
   return text.replace(/[<>|]/g, " ").replace(/&/g, "&amp;")
 }

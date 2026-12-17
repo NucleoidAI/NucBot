@@ -13,7 +13,8 @@ import type { Schedule, Store } from "../server/store.ts"
 import type { SlackPerson, Team } from "../server/team.ts"
 import type { SlackMessage } from "../hooks/threads.ts"
 import { importItems, type ImportResult } from "../hooks/service.ts"
-import { assignIssue, issueByIdentifier, linearViewer, startIssue } from "../hooks/linear.ts"
+import { assignIssue, createCard, issueByIdentifier, linearViewer, startIssue } from "../hooks/linear.ts"
+import { featureRequest, feedbackKind, isThumbsUp, suggestionDescription, suggestionTitle, type FeedbackMessage } from "./feedback.ts"
 import {
   ACTION,
   SHORTCUT,
@@ -62,6 +63,10 @@ export type SlackBotOptions = {
   linearKey?: string
   cardThread?: (id: string) => Promise<{ ts: string } | undefined>
   claimThread?: (id: string, channel: string, ts: string) => void
+  feedbackChannel?: string
+  feedbackRepo?: string
+  feedbackTeam?: string
+  feedbackLabel?: string
   land?: Land
 }
 
@@ -261,6 +266,8 @@ export class SlackBot {
   private approvals = new Map<string, { key: string; agent: string; owner?: string; decide: (reply: PermissionReply, by?: string) => void }>()
   private cardUrls = new Map<string, string>()
   private viewer?: Promise<{ id: string; name: string }>
+  private botUserId?: string
+  private approving = new Set<string>()
 
   constructor(private readonly options: SlackBotOptions) {
     this.app = new App({
@@ -340,6 +347,7 @@ export class SlackBot {
         message?: SlackMessage
       }
       if (m.channel_type === "channel" || m.channel_type === "group") {
+        if (m.channel === this.options.feedbackChannel && !this.isExternal(m, context.teamId)) void this.feedbackMessage(m, context.teamId)
         const seen = m.subtype === "message_changed" ? m.message : (m as SlackMessage)
         if (seen && seen.bot_id !== this.botId && m.subtype !== "message_deleted") {
           this.channelWatcher?.(m.channel, seen)
@@ -354,6 +362,12 @@ export class SlackBot {
       this.enqueue({ channel: m.channel, threadTs, user: m.user, team: context.teamId, text: m.text })
     })
 
+    this.app.event("reaction_added", async ({ event }) => {
+      const item = event.item as { type: string; channel?: string; ts?: string }
+      if (item.type !== "message" || !item.ts || item.channel !== this.options.feedbackChannel || !isThumbsUp(event.reaction)) return
+      void this.approveSuggestion(item.ts, event.user)
+    })
+
     this.interactions()
   }
 
@@ -362,6 +376,8 @@ export class SlackBot {
     const auth = await this.client.auth.test().catch(() => undefined)
     this.workspaceUrl = auth?.url
     this.botId = auth?.bot_id
+    this.botUserId = auth?.user_id
+    if (this.options.feedbackChannel) await this.client.conversations.join({ channel: this.options.feedbackChannel }).catch(() => {})
     for (const schedule of this.options.store.schedules()) this.register(schedule)
   }
 
@@ -679,6 +695,8 @@ export class SlackBot {
   }
 
   private async cardHome(card: Card): Promise<{ channel: string; threadTs: string } | undefined> {
+    const home = this.options.store.cardHome(card.identifier)
+    if (home) return home
     const channel = this.options.coderChannel
     if (!channel) return undefined
     const known = await this.options.cardThread?.(card.identifier).catch(() => undefined)
@@ -1399,6 +1417,60 @@ export class SlackBot {
     const key = `${where.channel}:${where.threadTs}`
     const msg: Incoming = { ...where, user, team, text, raw: text }
     this.submit(key, msg, () => this.handle(key, msg))
+  }
+
+  private async feedbackMessage(message: FeedbackMessage & { channel: string }, team?: string) {
+    if (feedbackKind(message, this.botUserId) !== "feature") return
+    const request = featureRequest(message.text ?? "")
+    if (!request) return
+    const link = await this.permalink(message.channel, message.ts)
+    const key = `${message.channel}:${message.ts}`
+    const text = featureText({ what: request, why: "", link })
+    const msg: Incoming = { channel: message.channel, threadTs: message.ts, user: message.user!, team, text, raw: text }
+    this.submit(key, msg, () => this.handle(key, msg))
+  }
+
+  private async approveSuggestion(ts: string, approver: string) {
+    const channel = this.options.feedbackChannel
+    if (!channel) return
+    const key = `${channel}:${ts}`
+    if (this.options.store.suggestionCard(key) || this.approving.has(key)) return
+    this.approving.add(key)
+    const say = (text: string) => this.postMessage(channel, ts, text).catch(() => undefined)
+    try {
+      const res = await this.client.conversations.history({ channel, latest: ts, oldest: ts, inclusive: true, limit: 1 }).catch(() => undefined)
+      const message = res?.messages?.[0] as FeedbackMessage | undefined
+      if (!message || message.ts !== ts || feedbackKind(message, this.botUserId) !== "suggestion") return
+      const linearKey = this.options.linearKey
+      if (!linearKey || !this.options.coderEngine || !this.options.coderChannel) {
+        await say("✘ I cannot work on suggestions on this server: the coder needs `LINEAR_API_KEY`, a GitHub login and `NUCBOT_CODER_CHANNEL`.")
+        return
+      }
+      this.viewer ??= linearViewer(linearKey).catch((err: unknown) => {
+        this.viewer = undefined
+        throw err
+      })
+      const [viewer, author, approverName, link] = await Promise.all([this.viewer, this.userName(message.user!), this.userName(approver), this.permalink(channel, ts)])
+      const repo = this.options.feedbackRepo ?? "NucleoidAI/NucBot"
+      const card = await createCard(linearKey, {
+        team: this.options.feedbackTeam,
+        title: suggestionTitle(message.text ?? ""),
+        description: suggestionDescription({ text: message.text ?? "", author, approver: approverName, link, repo }),
+        label: this.options.feedbackLabel ?? "NucBot Feature",
+        assignee: viewer.id,
+      })
+      this.options.store.setSuggestionCard(key, card.identifier, { channel, threadTs: ts })
+      this.options.claimThread?.(card.identifier, channel, ts)
+      this.cardUrls.set(card.identifier, card.url)
+      await startIssue(linearKey, card.identifier)
+      await say(
+        `:+1: <@${approver}> approved this suggestion. I opened <${card.url}|${card.identifier}> for it, assigned to NucBot and in progress: the coder starts in this thread within a minute and posts the pull request here.`,
+      )
+    } catch (err) {
+      await say(`✘ I could not start on this suggestion: ${err instanceof Error ? err.message : String(err)}`)
+    } finally {
+      this.approving.delete(key)
+    }
   }
 
   private async openLandForm(trigger: string, origin: Origin) {

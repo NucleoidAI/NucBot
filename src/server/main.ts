@@ -147,6 +147,10 @@ async function main() {
     cardThread: (id): Promise<{ ts: string } | undefined> =>
       process.env.NUCBOT_CODER_CHANNEL ? hooks.threadIn(process.env.NUCBOT_CODER_CHANNEL, id) : Promise.resolve(undefined),
     claimThread: (id, channel, ts) => hooks.claimThread(channel, id, ts),
+    feedbackChannel: process.env.NUCBOT_FEEDBACK_CHANNEL || undefined,
+    feedbackRepo: process.env.NUCBOT_FEEDBACK_REPO || undefined,
+    feedbackTeam: process.env.NUCBOT_FEEDBACK_TEAM || undefined,
+    feedbackLabel: process.env.NUCBOT_FEEDBACK_LABEL || undefined,
   })
   await bot.start()
 

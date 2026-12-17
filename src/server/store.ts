@@ -34,8 +34,12 @@ export type AssistantThread = {
   updatedAt: number
 }
 
+export type CardHome = { channel: string; threadTs: string }
+
 type State = {
   threads: Record<string, ThreadState>
+  cardHomes: Record<string, CardHome>
+  suggestions: Record<string, string>
   assistantThreads: Record<string, AssistantThread>
   channels: Record<string, string>
   channelAgents: Record<string, string>
@@ -46,7 +50,7 @@ type State = {
 const MAX_THREADS = 5000
 
 export class Store {
-  private state: State = { threads: {}, assistantThreads: {}, channels: {}, channelAgents: {}, schedules: [], nextScheduleId: 1 }
+  private state: State = { threads: {}, cardHomes: {}, suggestions: {}, assistantThreads: {}, channels: {}, channelAgents: {}, schedules: [], nextScheduleId: 1 }
   private writing: Promise<void> = Promise.resolve()
 
   constructor(private readonly file: string) {
@@ -54,6 +58,8 @@ export class Store {
       const parsed = JSON.parse(readFileSync(file, "utf8")) as Partial<State>
       this.state = {
         threads: parsed.threads ?? {},
+        cardHomes: parsed.cardHomes ?? {},
+        suggestions: parsed.suggestions ?? {},
         assistantThreads: parsed.assistantThreads ?? {},
         channels: parsed.channels ?? {},
         channelAgents: parsed.channelAgents ?? {},
@@ -76,6 +82,20 @@ export class Store {
         .slice(0, keys.length - MAX_THREADS)
         .forEach((k) => delete this.state.threads[k])
     }
+    this.save()
+  }
+
+  cardHome(card: string): CardHome | undefined {
+    return this.state.cardHomes[card]
+  }
+
+  suggestionCard(key: string): string | undefined {
+    return this.state.suggestions[key]
+  }
+
+  setSuggestionCard(key: string, card: string, home: CardHome) {
+    this.state.suggestions[key] = card
+    this.state.cardHomes[card] = home
     this.save()
   }
 
