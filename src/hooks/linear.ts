@@ -32,8 +32,11 @@ export async function linearQuery<T>(key: string, query: string, variables: Reco
     body: JSON.stringify({ query, variables }),
     signal: AbortSignal.timeout(20_000),
   })
-  if (!res.ok) throw new Error(`Linear answered ${res.status}`)
-  const body = (await res.json()) as { data?: T; errors?: { message: string }[] }
+  const body = (await res.json().catch(() => ({}))) as { data?: T; errors?: { message: string; extensions?: { userPresentableMessage?: string } }[] }
+  if (!res.ok) {
+    const error = body.errors?.[0]
+    throw new Error(error ? `Linear: ${error.extensions?.userPresentableMessage ?? error.message}` : `Linear answered ${res.status}`)
+  }
   if (body.errors?.length) throw new Error(`Linear: ${body.errors[0]!.message}`)
   return body.data as T
 }
@@ -155,22 +158,21 @@ export async function createCard(
 ): Promise<{ identifier: string; title: string; url: string }> {
   type Label = { id: string; name: string }
   const data = await linearQuery<{
-    teams: { nodes: { id: string; key: string; labels: { nodes: Label[] } }[] }
+    teams: { nodes: { id: string; key: string }[] }
     issueLabels: { nodes: (Label & { team?: { id: string } | null })[] }
   }>(
     key,
     `query($label: String!) {
-      teams { nodes { id key labels(first: 250) { nodes { id name } } } }
-      issueLabels(filter: { name: { eqIgnoreCase: $label } }, first: 10) { nodes { id name team { id } } }
+      teams { nodes { id key } }
+      issueLabels(filter: { name: { eqIgnoreCase: $label } }, first: 20) { nodes { id name team { id } } }
     }`,
     { label: input.label },
   )
   const teams = data.teams.nodes
   const team = input.team ? teams.find((t) => t.key.toLowerCase() === input.team!.toLowerCase()) : teams.length === 1 ? teams[0] : undefined
   if (!team) throw new Error(input.team ? `Linear has no team ${input.team}` : "Linear has several teams: set NUCBOT_FEEDBACK_TEAM")
-  const wanted = input.label.toLowerCase()
-  let label =
-    team.labels.nodes.find((l) => l.name.toLowerCase() === wanted) ?? data.issueLabels.nodes.find((l) => !l.team || l.team.id === team.id)
+  let label: Label | undefined =
+    data.issueLabels.nodes.find((l) => l.team?.id === team.id) ?? data.issueLabels.nodes.find((l) => !l.team)
   if (!label) {
     const made = await linearQuery<{ issueLabelCreate: { success: boolean; issueLabel: Label } }>(
       key,
