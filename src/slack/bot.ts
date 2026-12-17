@@ -1,9 +1,9 @@
-import { App, LogLevel, type types } from "@slack/bolt"
+import { App, LogLevel, type BlockAction, type ButtonAction, type GlobalShortcut, type MessageShortcut, type OverflowAction, type RespondFn, type types } from "@slack/bolt"
 import { Cron } from "croner"
 import type { WebClient } from "@slack/web-api"
 import type { Command, OpencodeClient } from "@opencode-ai/sdk/v2"
 import type { Engine } from "../engine.ts"
-import { runTurn, type ToolStep, type TurnResult } from "../core/turn.ts"
+import { runTurn, type PermissionReply, type PermissionRequest, type ToolStep, type TurnResult } from "../core/turn.ts"
 import { RepoNotAccessible, type RepoRef } from "../github/account.ts"
 import { findRepoCandidates, parseRepo, repoKey, type RepoCache } from "../server/repos.ts"
 import type { History } from "../server/history.ts"
@@ -13,6 +13,36 @@ import type { Schedule, Store } from "../server/store.ts"
 import type { SlackPerson, Team } from "../server/team.ts"
 import type { SlackMessage } from "../hooks/threads.ts"
 import { importItems, type ImportResult } from "../hooks/service.ts"
+import { assignIssue, issueByIdentifier, linearViewer, startIssue } from "../hooks/linear.ts"
+import {
+  ACTION,
+  SHORTCUT,
+  VIEW,
+  askText,
+  askView,
+  bugText,
+  bugView,
+  cardBlocks,
+  cardIdentifiers,
+  decodeOrigin,
+  featureText,
+  featureView,
+  parseCardChoice,
+  parsePermissionChoice,
+  permissionAnswered,
+  permissionPrompt,
+  readBug,
+  readFeature,
+  readSchedule,
+  scheduleCron,
+  scheduleView,
+  stopBlock,
+  summarizeText,
+  summaryBlock,
+  type CardRow,
+  type CardVerb,
+  type Origin,
+} from "./interactive.ts"
 import { checkCron, checkSchedule, describeCron, formatTime, nextRun, parseWhen, TIMEZONE, upcomingRuns, type ScheduleInput } from "./schedule.ts"
 
 export type SlackBotOptions = {
@@ -72,6 +102,10 @@ export const SLACK_AGENTS: Record<string, string> = {
 }
 
 const CODER = "nucbot-coder"
+
+const APPROVAL_MS = 20 * 60_000
+
+const CARD_COMMANDS = ["stale", "idle"]
 
 function agentFor(word: string): string | undefined {
   const name = word.toLowerCase().replace(/:$/, "")
@@ -188,6 +222,21 @@ function chunks(text: string, size = 11_000): string[] {
   return out
 }
 
+function threadTitle(text: string): string {
+  const plain = text
+    .replace(/<@[A-Z0-9]+>/g, "")
+    .replace(/<#[A-Z0-9]+\|([^>]+)>/g, "#$1")
+    .replace(/<([^|>]+)\|([^>]+)>/g, "$2")
+    .replace(/[<>]/g, "")
+    .replace(/\s+/g, " ")
+    .trim()
+  return plain.length > 60 ? `${plain.slice(0, 59)}…` : plain || "New chat"
+}
+
+function contextChannel(id?: string): string | undefined {
+  return id && /^[CG][A-Z0-9]+$/.test(id) ? id : undefined
+}
+
 export const SLASH_COMMANDS = ["standup", "summarize", "stale", "idle", "bug", "feature", "ask", "doc", "product-doc", "release-notes", "doc-update", "schedule"]
 
 export class SlackBot {
@@ -202,6 +251,10 @@ export class SlackBot {
   private channelWatcher?: (channel: string, message: SlackMessage) => void
   private emojiCache?: { at: number; list?: Record<string, string> }
   private peopleCache?: { at: number; list: Promise<SlackPerson[]> }
+  private lastWork = new Map<string, { msg: Incoming; work: () => Promise<unknown> }>()
+  private approvals = new Map<string, { key: string; agent: string; owner?: string; decide: (reply: PermissionReply, by?: string) => void }>()
+  private cardUrls = new Map<string, string>()
+  private viewer?: Promise<{ id: string; name: string }>
 
   constructor(private readonly options: SlackBotOptions) {
     this.app = new App({
@@ -247,6 +300,22 @@ export class SlackBot {
       })
     })
 
+    this.app.event("assistant_thread_started", async ({ event }) => {
+      const t = event.assistant_thread
+      const near = contextChannel(t.context.channel_id)
+      this.options.store.setAssistantThread(`${t.channel_id}:${t.thread_ts}`, { context: near })
+      await this.suggestPrompts(t.channel_id, t.thread_ts, near)
+    })
+
+    this.app.event("assistant_thread_context_changed", async ({ event }) => {
+      const t = event.assistant_thread
+      const key = `${t.channel_id}:${t.thread_ts}`
+      const near = contextChannel(t.context.channel_id)
+      const titled = this.options.store.assistantThread(key)?.titled
+      this.options.store.setAssistantThread(key, { context: near })
+      if (!titled) await this.suggestPrompts(t.channel_id, t.thread_ts, near)
+    })
+
     this.app.message(async ({ message, context }) => {
       const m = message as {
         channel_type?: string
@@ -270,8 +339,12 @@ export class SlackBot {
       }
       if (m.channel_type !== "im" || m.subtype || m.bot_id || !m.user || !m.text) return
       if (this.isExternal(m, context.teamId)) return
-      this.enqueue({ channel: m.channel, threadTs: m.thread_ts ?? m.ts, user: m.user, team: context.teamId, text: m.text })
+      const threadTs = m.thread_ts ?? m.ts
+      this.nameThread(m.channel, threadTs, m.text)
+      this.enqueue({ channel: m.channel, threadTs, user: m.user, team: context.teamId, text: m.text })
     })
+
+    this.interactions()
   }
 
   async start() {
@@ -288,6 +361,39 @@ export class SlackBot {
     await this.app.stop()
   }
 
+  private async suggestPrompts(channel: string, threadTs: string, near?: string) {
+    const prompts = [
+      { title: "Yesterday's standup", message: "/standup" },
+      { title: "Which cards are stuck?", message: "/stale" },
+      { title: "Who has no card?", message: "/idle" },
+      near
+        ? { title: "Catch me up on this channel", message: `Catch me up on what happened in <#${near}> today.` }
+        : { title: "What can you do?", message: "help" },
+    ]
+    await this.client.assistant.threads
+      .setSuggestedPrompts({ channel_id: channel, thread_ts: threadTs, title: "Try one of these", prompts })
+      .catch(() => {})
+  }
+
+  private nameThread(channel: string, threadTs: string, text: string) {
+    const key = `${channel}:${threadTs}`
+    const thread = this.options.store.assistantThread(key)
+    if (!thread || thread.titled) return
+    this.options.store.setAssistantThread(key, { titled: true })
+    void this.client.assistant.threads.setTitle({ channel_id: channel, thread_ts: threadTs, title: threadTitle(text) }).catch(() => {})
+  }
+
+  private async nearContext(key: string): Promise<string | undefined> {
+    const near = this.options.store.assistantThread(key)?.context
+    if (!near) return undefined
+    const name = await this.channelName(near)
+    return [
+      "# Where the user is",
+      `The user is talking to you in Slack's side panel, opened next to the channel <#${near}> (${name}, id ${near}).`,
+      `When they say "this channel", "here" or "this conversation", they mean that channel. Read it with the Slack tools when you have them and need it.`,
+    ].join("\n")
+  }
+
   private isExternal(event: { user_team?: string }, teamId?: string): boolean {
     return Boolean(event.user_team && teamId && event.user_team !== teamId)
   }
@@ -302,7 +408,12 @@ export class SlackBot {
     this.submit(key, msg, () => this.handle(key, { ...msg, text, raw: msg.text }))
   }
 
-  private submit(key: string, msg: Incoming, work: () => Promise<unknown>) {
+  private submit(key: string, msg: Incoming, work: () => Promise<unknown>, remember = true) {
+    if (remember) {
+      this.lastWork.delete(key)
+      this.lastWork.set(key, { msg, work })
+      if (this.lastWork.size > 500) this.lastWork.delete(this.lastWork.keys().next().value!)
+    }
     const previous = this.queues.get(key) ?? Promise.resolve()
     const next = previous
       .then(async () => {
@@ -340,7 +451,8 @@ export class SlackBot {
       }
     }
     const thread = this.options.store.thread(`${msg.channel}:${msg.threadTs}`)
-    const fallback = thread?.repo ?? this.options.store.channelRepo(msg.channel)
+    const near = this.options.store.assistantThread(`${msg.channel}:${msg.threadTs}`)?.context
+    const fallback = thread?.repo ?? this.options.store.channelRepo(msg.channel) ?? (near ? this.options.store.channelRepo(near) : undefined)
     return { ref: fallback ? parseRepo(fallback) : undefined }
   }
 
@@ -561,6 +673,7 @@ export class SlackBot {
         `I don't know which repository ${cardLink(card)} is in. Add \`Repository: owner/repo\` to the card's description, then move the card out of In Progress and back.`,
       )
     const repos = all.map(repoKey)
+    this.cardUrls.set(card.identifier, card.url)
     const context = [
       "",
       `Card: ${card.identifier} ${card.title} (${card.url}).`,
@@ -997,11 +1110,18 @@ export class SlackBot {
   ) {
     const slack = this.client
     const where = `*${agentName(agent)}*` + (repo ? `  ·  \`${repo}\`` : "")
+    const running = (note: { text: string; blocks: types.KnownBlock[] }) => ({ text: note.text, blocks: [...note.blocks, stopBlock(key)] })
     const status = await slack.chat.postMessage({
       channel: msg.channel,
       thread_ts: msg.threadTs,
-      ...footnote(`:hourglass_flowing_sand:  ${where}  ·  Looking…`),
+      ...running(footnote(`:hourglass_flowing_sand:  ${where}  ·  Looking…`)),
     })
+    const assistant = Boolean(this.options.store.assistantThread(key))
+    const setStatus = (text: string) => {
+      if (!assistant) return
+      void slack.assistant.threads.setStatus({ channel_id: msg.channel, thread_ts: msg.threadTs, status: text }).catch(() => {})
+    }
+    setStatus("is thinking…")
 
     const done: string[] = []
     let current = ""
@@ -1009,7 +1129,7 @@ export class SlackBot {
     let statusDirty = false
     const renderStatus = () => {
       const lines = [`:hourglass_flowing_sand:  ${where}  ·  ${current || "Thinking…"}`, ...done.slice(-4).map((l) => `✓ ${l}`)]
-      return footnote(lines.join("\n"))
+      return running(footnote(lines.join("\n")))
     }
     const scheduleStatus = () => {
       statusDirty = true
@@ -1019,6 +1139,7 @@ export class SlackBot {
         if (!statusDirty) return
         statusDirty = false
         slack.chat.update({ channel: msg.channel, ts: status.ts!, ...renderStatus() }).catch(() => {})
+        if (!streamer) setStatus(current ? `is working: ${current.replace(/`/g, "")}`.slice(0, 100) : "is thinking…")
       }, 1500)
     }
 
@@ -1071,7 +1192,8 @@ export class SlackBot {
       : /^[UW][A-Z0-9]+$/.test(msg.user)
         ? this.options.team.context(msg.user, await this.userName(msg.user))
         : this.options.team.mentions() || undefined
-    const context = [teamContext, command ? commandContext(command.name, previous) : undefined].filter(Boolean).join("\n\n") || undefined
+    const near = await this.nearContext(key)
+    const context = [teamContext, near, command ? commandContext(command.name, previous) : undefined].filter(Boolean).join("\n\n") || undefined
     let result: TurnResult
     try {
       result = await runTurn(
@@ -1090,14 +1212,28 @@ export class SlackBot {
             info.steps = done.length
             scheduleStatus()
           },
+          onPermission: (request) => {
+            current = `Waiting for approval: ${request.permission}`
+            info.current = current
+            scheduleStatus()
+            setStatus("is waiting for approval")
+            return this.askApproval(key, msg, agent, request)
+          },
         },
       )
     } catch (err) {
       if (info.runId) this.options.history?.finish(info.runId, { status: "error", error: err instanceof Error ? err.message : String(err), inputTokens: 0, outputTokens: 0, cost: 0, seconds: Math.round((Date.now() - info.startedAt) / 1000), steps: done.length })
+      if (status.ts) {
+        const failed = footnote(`:x:  ${where}  ·  ${elapsed(Math.round((Date.now() - info.startedAt) / 1000))}`)
+        const retry = summaryBlock({ retry: this.lastWork.has(key) ? key : undefined })
+        await slack.chat.update({ channel: msg.channel, ts: status.ts, text: failed.text, blocks: [...failed.blocks, ...(retry ? [retry] : [])] }).catch(() => {})
+      }
       throw err
     } finally {
       this.running.delete(key)
       clearTimeout(statusTimer)
+      setStatus("")
+      this.expireApprovals(key)
     }
     if (info.runId)
       this.options.history?.finish(info.runId, {
@@ -1127,8 +1263,279 @@ export class SlackBot {
     else if (result.aborted) await this.reply(msg, "⏹ Stopped.")
     else if (!result.text && !streamed) await this.reply(msg, "I could not produce an answer.")
 
+    const card = this.options.store.thread(key)?.card
+    const ok = !result.error && !result.aborted
+    const actions = summaryBlock({
+      retry: !ok && this.lastWork.has(key) ? key : undefined,
+      cardUrl: card ? this.cardUrls.get(card) : undefined,
+      land: card && agent === CODER && ok && this.options.land?.enabled ? key : undefined,
+    })
     if (status.ts) {
-      await slack.chat.update({ channel: msg.channel, ts: status.ts, ...summary }).catch(() => {})
+      await slack.chat.update({ channel: msg.channel, ts: status.ts, text: summary.text, blocks: [...summary.blocks, ...(actions ? [actions] : [])] }).catch(() => {})
     }
+    if (command && CARD_COMMANDS.includes(command.name) && ok && result.text) await this.postCardActions(msg, result.text)
+  }
+
+  private async askApproval(key: string, msg: Incoming, agent: string, request: PermissionRequest): Promise<PermissionReply> {
+    const owner = /^[UW][A-Z0-9]+$/.test(msg.user) ? msg.user : undefined
+    const name = agentName(agent)
+    const posted = await this.client.chat
+      .postMessage({ channel: msg.channel, thread_ts: msg.threadTs, ...permissionPrompt(request.id, name, request.permission, request.patterns, owner) })
+      .catch(() => undefined)
+    const ts = posted?.ts
+    if (!ts) return "reject"
+    return new Promise<PermissionReply>((resolve) => {
+      const decide = (reply: PermissionReply, by?: string) => {
+        if (this.approvals.get(request.id)?.decide !== decide) return
+        this.approvals.delete(request.id)
+        clearTimeout(timer)
+        void this.client.chat.update({ channel: msg.channel, ts, ...permissionAnswered(name, request.permission, request.patterns, reply, by) }).catch(() => {})
+        resolve(reply)
+      }
+      const timer = setTimeout(() => decide("reject"), APPROVAL_MS)
+      this.approvals.set(request.id, { key, agent, owner, decide })
+    })
+  }
+
+  private expireApprovals(key: string) {
+    for (const pending of [...this.approvals.values()]) if (pending.key === key) pending.decide("reject")
+  }
+
+  private async postCardActions(msg: Incoming, text: string) {
+    const key = this.options.linearKey
+    if (!key) return
+    const ids = cardIdentifiers(text)
+    if (!ids.length) return
+    const found = await Promise.all(ids.map((id) => issueByIdentifier(key, id)))
+    const cards: CardRow[] = []
+    for (const issue of found) {
+      if (!issue || cards.some((c) => c.identifier === issue.identifier)) continue
+      cards.push({ identifier: issue.identifier, title: issue.title, url: issue.url, state: issue.state?.name, assignee: issue.assignee?.name })
+    }
+    if (!cards.length) return
+    const canGive = Boolean(this.options.coderEngine && this.options.coderChannel)
+    await this.client.chat.postMessage({ channel: msg.channel, thread_ts: msg.threadTs, ...cardBlocks(cards, canGive) }).catch(() => {})
+  }
+
+  private async cardAction(verb: CardVerb, id: string, user: string): Promise<{ done: string } | { note: string }> {
+    const key = this.options.linearKey
+    if (!key) return { note: "Linear is not set up on this server (`LINEAR_API_KEY`)." }
+    if (verb === "nucbot") {
+      const refused = this.refusal(user, CODER)
+      if (refused) return { note: refused }
+      if (!this.options.coderEngine || !this.options.coderChannel)
+        return { note: "The coder cannot pick up cards on this server: it needs a GitHub login and `NUCBOT_CODER_CHANNEL`." }
+      this.viewer ??= linearViewer(key).catch((err: unknown) => {
+        this.viewer = undefined
+        throw err
+      })
+      const viewer = await this.viewer
+      await assignIssue(key, id, viewer.id)
+      await startIssue(key, id)
+      return { done: `:robot_face: <@${user}> gave ${id} to NucBot. The coder picks it up within a minute in <#${this.options.coderChannel}>.` }
+    }
+    const refused = this.refusal(user, SLACK_AGENTS.manager!)
+    if (refused) return { note: refused }
+    if (verb === "assign") {
+      const link = this.options.team?.links()[user]
+      if (!link) return { note: "Your Slack user is not linked to a Linear user yet. An admin can link it on the Team page of the NucBot admin." }
+      await assignIssue(key, id, link.id)
+      return { done: `:raising_hand: <@${user}> took ${id}.` }
+    }
+    const state = await startIssue(key, id)
+    return state ? { done: `:arrow_forward: <@${user}> moved ${id} to ${state}.` } : { note: `${id} is already in progress.` }
+  }
+
+  private async permalink(channel?: string, ts?: string): Promise<string | undefined> {
+    if (!channel || !ts) return undefined
+    const res = await this.client.chat.getPermalink({ channel, message_ts: ts }).catch(() => undefined)
+    return res?.permalink
+  }
+
+  private async dmUser(user: string, text: string): Promise<{ channel: string; ts: string } | undefined> {
+    const opened = await this.client.conversations.open({ users: user }).catch(() => undefined)
+    const channel = opened?.channel?.id
+    if (!channel) return undefined
+    const ts = await this.postMessage(channel, undefined, text).catch(() => undefined)
+    return ts ? { channel, ts } : undefined
+  }
+
+  private async startFrom(user: string, team: string | undefined, origin: Origin | undefined, text: string, intro: string) {
+    let where: { channel: string; threadTs: string } | undefined
+    if (origin?.channel && origin.threadTs) {
+      const ts = await this.postMessage(origin.channel, origin.threadTs, intro).catch(() => undefined)
+      if (ts) where = { channel: origin.channel, threadTs: origin.threadTs }
+    }
+    if (!where) {
+      const dm = await this.dmUser(user, intro)
+      if (dm) where = { channel: dm.channel, threadTs: dm.ts }
+    }
+    if (!where) return
+    const key = `${where.channel}:${where.threadTs}`
+    const msg: Incoming = { ...where, user, team, text, raw: text }
+    this.submit(key, msg, () => this.handle(key, msg))
+  }
+
+  private async scheduleFromForm(user: string, team: string | undefined, channel: string, cron: string, text: string, targets: string[]) {
+    await this.client.conversations.join({ channel }).catch(() => {})
+    const created = await this.createSchedule({ channel, team, cron, text, targets, createdBy: user }).catch((err: unknown) => ({
+      error: err instanceof Error ? err.message : String(err),
+    }))
+    if ("error" in created) {
+      await this.dmUser(user, `✘ I could not schedule that: ${created.error}`)
+      return
+    }
+    const line = await this.describeSchedule(created)
+    const posted = await this.postMessage(channel, undefined, `:alarm_clock: <@${user}> scheduled:\n${line}`).catch(() => undefined)
+    if (!posted) await this.dmUser(user, `Scheduled in <#${channel}>, but I cannot post there, so it will not run until someone invites me with \`/invite @nucbot\`.\n${line}`)
+  }
+
+  private interactions() {
+    const app = this.app
+    const outsider = (user: { team_id?: string }, team?: { id: string } | null) => Boolean(user.team_id && team?.id && user.team_id !== team.id)
+    const tell = (respond: RespondFn, text: string) => respond({ response_type: "ephemeral", replace_original: false, text }).then(() => {}, () => {})
+    const open = (trigger: string, view: types.ModalView) =>
+      this.client.views.open({ trigger_id: trigger, view }).then(
+        () => {},
+        (err: unknown) => console.warn(`Could not open a NucBot form: ${err instanceof Error ? err.message : String(err)}`),
+      )
+    const origin = (s: MessageShortcut): Origin => ({ channel: s.channel.id, ts: s.message.ts, threadTs: s.message.thread_ts ?? s.message.ts, quote: s.message.text })
+
+    app.action<BlockAction<ButtonAction>>(ACTION.stop, async ({ ack, action, body, respond }) => {
+      await ack()
+      if (outsider(body.user, body.team)) return
+      if (!(await this.stopRun(action.value ?? ""))) await tell(respond, "Nothing is running in this thread anymore.")
+    })
+
+    app.action<BlockAction<ButtonAction>>(ACTION.retry, async ({ ack, action, body, respond }) => {
+      await ack()
+      if (outsider(body.user, body.team)) return
+      const key = action.value ?? ""
+      const last = this.lastWork.get(key)
+      if (!last) return tell(respond, "I no longer have that request, so write it again.")
+      if (this.queues.has(key)) return tell(respond, "Something is already running in this thread.")
+      const agent = this.options.store.thread(key)?.agent
+      const refused = agent ? this.refusal(body.user.id, agent) : undefined
+      if (refused) return tell(respond, refused)
+      await this.reply(last.msg, `:repeat: <@${body.user.id}> asked me to try again.`)
+      this.submit(key, last.msg, last.work)
+    })
+
+    app.action<BlockAction<ButtonAction>>(ACTION.land, async ({ ack, action, body }) => {
+      await ack()
+      if (outsider(body.user, body.team)) return
+      const key = action.value ?? ""
+      const cut = key.indexOf(":")
+      if (cut <= 0) return
+      const msg: Incoming = { channel: key.slice(0, cut), threadTs: key.slice(cut + 1), user: body.user.id, team: body.team?.id, text: "land" }
+      this.submit(key, msg, () => this.landCommand(key, msg), false)
+    })
+
+    app.action(ACTION.link, async ({ ack }) => {
+      await ack()
+    })
+
+    app.action<BlockAction<OverflowAction>>(ACTION.card, async ({ ack, action, body, respond }) => {
+      await ack()
+      if (outsider(body.user, body.team)) return
+      const choice = parseCardChoice(action.selected_option.value)
+      if (!choice) return
+      const result = await this.cardAction(choice.verb, choice.id, body.user.id).catch((err: unknown) => ({
+        note: `✘ ${err instanceof Error ? err.message : String(err)}`,
+      }))
+      if ("note" in result) return tell(respond, result.note)
+      const channel = body.channel?.id
+      const ts = body.message?.thread_ts ?? body.message?.ts
+      const posted = channel && ts ? await this.postMessage(channel, ts, result.done).catch(() => undefined) : undefined
+      if (!posted) await tell(respond, result.done)
+    })
+
+    app.action<BlockAction<ButtonAction>>(ACTION.permission, async ({ ack, action, body, respond }) => {
+      await ack()
+      if (outsider(body.user, body.team)) return
+      const choice = parsePermissionChoice(action.value ?? "")
+      const pending = choice ? this.approvals.get(choice.id) : undefined
+      if (!choice || !pending) return tell(respond, "This request is no longer waiting for an answer.")
+      if (pending.owner && pending.owner !== body.user.id) return tell(respond, `Only <@${pending.owner}>, who started this, can answer it.`)
+      const refused = this.refusal(body.user.id, pending.agent)
+      if (refused) return tell(respond, refused)
+      pending.decide(choice.reply, body.user.id)
+    })
+
+    app.shortcut<MessageShortcut>(SHORTCUT.bugMessage, async ({ ack, shortcut }) => {
+      await ack()
+      if (!outsider(shortcut.user, shortcut.team)) await open(shortcut.trigger_id, bugView(origin(shortcut)))
+    })
+
+    app.shortcut<MessageShortcut>(SHORTCUT.featureMessage, async ({ ack, shortcut }) => {
+      await ack()
+      if (!outsider(shortcut.user, shortcut.team)) await open(shortcut.trigger_id, featureView(origin(shortcut)))
+    })
+
+    app.shortcut<MessageShortcut>(SHORTCUT.ask, async ({ ack, shortcut }) => {
+      await ack()
+      if (!outsider(shortcut.user, shortcut.team)) await open(shortcut.trigger_id, askView(origin(shortcut)))
+    })
+
+    app.shortcut<GlobalShortcut>(SHORTCUT.bug, async ({ ack, shortcut }) => {
+      await ack()
+      if (!outsider(shortcut.user, shortcut.team)) await open(shortcut.trigger_id, bugView({}))
+    })
+
+    app.shortcut<GlobalShortcut>(SHORTCUT.schedule, async ({ ack, shortcut }) => {
+      await ack()
+      if (!outsider(shortcut.user, shortcut.team)) await open(shortcut.trigger_id, scheduleView())
+    })
+
+    app.shortcut<MessageShortcut>(SHORTCUT.summarize, async ({ ack, shortcut }) => {
+      await ack()
+      if (outsider(shortcut.user, shortcut.team)) return
+      const user = shortcut.user.id
+      if (shortcut.channel.id.startsWith("D")) {
+        await this.dmUser(user, "I cannot read direct messages, so I cannot summarize that conversation.")
+        return
+      }
+      const link = await this.permalink(shortcut.channel.id, shortcut.message.thread_ts ?? shortcut.message.ts)
+      if (!link) {
+        await this.dmUser(user, "I could not get a link to that message. Invite me to the channel with `/invite @nucbot` and try again.")
+        return
+      }
+      await this.startFrom(user, shortcut.team?.id, undefined, summarizeText(link), `:memo: Summarizing <${link}|this thread> for you.`)
+    })
+
+    app.view(VIEW.bug, async ({ ack, view, body }) => {
+      await ack()
+      const from = decodeOrigin(view.private_metadata)
+      const link = await this.permalink(from.channel, from.ts)
+      const text = bugText({ ...readBug(view.state.values), link })
+      await this.startFrom(body.user.id, body.team?.id, from, text, `:beetle: <@${body.user.id}> is reporting a bug${link ? ` from <${link}|this message>` : ""}.`)
+    })
+
+    app.view(VIEW.feature, async ({ ack, view, body }) => {
+      await ack()
+      const from = decodeOrigin(view.private_metadata)
+      const link = await this.permalink(from.channel, from.ts)
+      const text = featureText({ ...readFeature(view.state.values), link })
+      await this.startFrom(body.user.id, body.team?.id, from, text, `:bulb: <@${body.user.id}> is requesting a feature${link ? ` from <${link}|this message>` : ""}.`)
+    })
+
+    app.view(VIEW.ask, async ({ ack, view, body }) => {
+      await ack()
+      const from = decodeOrigin(view.private_metadata)
+      const link = await this.permalink(from.channel, from.ts)
+      const question = (view.state.values.question?.value?.value ?? "").trim()
+      const intro = `:speech_balloon: You asked${link ? ` about <${link}|this message>` : ""}:\n> ${question.replace(/\n/g, "\n> ")}`
+      await this.startFrom(body.user.id, body.team?.id, undefined, askText(question, link, from.quote), intro)
+    })
+
+    app.view(VIEW.schedule, async ({ ack, view, body }) => {
+      const input = readSchedule(view.state.values)
+      const cron = scheduleCron(input.days, input.time)
+      if (!cron) return ack({ response_action: "errors", errors: { days: "Pick at least one day" } })
+      const cronError = checkCron(cron)
+      if (cronError) return ack({ response_action: "errors", errors: { time: cronError } })
+      await ack()
+      void this.scheduleFromForm(body.user.id, body.team?.id, input.channel, cron, input.text, input.targets)
+    })
   }
 }

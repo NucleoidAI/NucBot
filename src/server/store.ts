@@ -28,8 +28,15 @@ export type Schedule = {
   paused?: boolean
 }
 
+export type AssistantThread = {
+  context?: string
+  titled?: boolean
+  updatedAt: number
+}
+
 type State = {
   threads: Record<string, ThreadState>
+  assistantThreads: Record<string, AssistantThread>
   channels: Record<string, string>
   channelAgents: Record<string, string>
   schedules: Schedule[]
@@ -39,7 +46,7 @@ type State = {
 const MAX_THREADS = 5000
 
 export class Store {
-  private state: State = { threads: {}, channels: {}, channelAgents: {}, schedules: [], nextScheduleId: 1 }
+  private state: State = { threads: {}, assistantThreads: {}, channels: {}, channelAgents: {}, schedules: [], nextScheduleId: 1 }
   private writing: Promise<void> = Promise.resolve()
 
   constructor(private readonly file: string) {
@@ -47,6 +54,7 @@ export class Store {
       const parsed = JSON.parse(readFileSync(file, "utf8")) as Partial<State>
       this.state = {
         threads: parsed.threads ?? {},
+        assistantThreads: parsed.assistantThreads ?? {},
         channels: parsed.channels ?? {},
         channelAgents: parsed.channelAgents ?? {},
         schedules: parsed.schedules ?? [],
@@ -67,6 +75,22 @@ export class Store {
         .sort((a, b) => this.state.threads[a]!.updatedAt - this.state.threads[b]!.updatedAt)
         .slice(0, keys.length - MAX_THREADS)
         .forEach((k) => delete this.state.threads[k])
+    }
+    this.save()
+  }
+
+  assistantThread(key: string): AssistantThread | undefined {
+    return this.state.assistantThreads[key]
+  }
+
+  setAssistantThread(key: string, patch: Partial<Omit<AssistantThread, "updatedAt">>) {
+    this.state.assistantThreads[key] = { ...this.state.assistantThreads[key], ...patch, updatedAt: Date.now() }
+    const keys = Object.keys(this.state.assistantThreads)
+    if (keys.length > MAX_THREADS) {
+      keys
+        .sort((a, b) => this.state.assistantThreads[a]!.updatedAt - this.state.assistantThreads[b]!.updatedAt)
+        .slice(0, keys.length - MAX_THREADS)
+        .forEach((k) => delete this.state.assistantThreads[k])
     }
     this.save()
   }

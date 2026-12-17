@@ -117,6 +117,38 @@ export async function moveToState(key: string, identifier: string, name: string)
   return target.name
 }
 
+export async function linearViewer(key: string): Promise<{ id: string; name: string }> {
+  const data = await linearQuery<{ viewer: { id: string; name: string } }>(key, `query { viewer { id name } }`, {})
+  return data.viewer
+}
+
+export async function assignIssue(key: string, identifier: string, assigneeId: string): Promise<void> {
+  const data = await linearQuery<{ issueUpdate: { success: boolean } }>(
+    key,
+    `mutation($id: String!, $assignee: String!) { issueUpdate(id: $id, input: { assigneeId: $assignee }) { success } }`,
+    { id: identifier, assignee: assigneeId },
+  )
+  if (!data.issueUpdate.success) throw new Error(`Linear did not assign ${identifier}`)
+}
+
+export async function startIssue(key: string, identifier: string): Promise<string | undefined> {
+  type State = { id: string; name: string; type: string; position: number }
+  const data = await linearQuery<{ issue?: { id: string; state?: State | null; team?: { states: { nodes: State[] } } | null } | null }>(
+    key,
+    `query($id: String!) { issue(id: $id) { id state { id name type position } team { states { nodes { id name type position } } } } }`,
+    { id: identifier },
+  )
+  const issue = data.issue
+  if (!issue) throw new Error(`Linear has no card ${identifier}`)
+  if (issue.state?.type === "started") return undefined
+  if (issue.state && ["completed", "canceled"].includes(issue.state.type)) throw new Error(`${identifier} is already ${issue.state.name}`)
+  const started = (issue.team?.states.nodes ?? []).filter((s) => s.type === "started").sort((a, b) => a.position - b.position)
+  const target = started.find((s) => s.name.toLowerCase() === "in progress") ?? started[0]
+  if (!target) throw new Error(`${identifier}'s team has no started status`)
+  await linearQuery(key, `mutation($id: String!, $state: String!) { issueUpdate(id: $id, input: { stateId: $state }) { success } }`, { id: issue.id, state: target.id })
+  return target.name
+}
+
 function slack(text: string): string {
   return text.replace(/[<>|]/g, " ").replace(/&/g, "&amp;")
 }

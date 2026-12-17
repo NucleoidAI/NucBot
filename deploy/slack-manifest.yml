@@ -15,6 +15,8 @@ display_information:
     Ask it the meaning of life and it may say 42, then go fix your flaky test.
   background_color: "#37403C"
 features:
+  assistant_view:
+    assistant_description: Ask about your team's Linear cards, standups, meetings, code and Slack channels. Open it next to a channel and NucBot knows which one you mean.
   app_home:
     home_tab_enabled: false
     messages_tab_enabled: true
@@ -22,6 +24,31 @@ features:
   bot_user:
     display_name: nucbot
     always_online: true
+  shortcuts:
+    - name: Report a bug
+      type: global
+      callback_id: nucbot_bug
+      description: Fill in a short form and NucBot turns it into a Linear card
+    - name: Schedule a message
+      type: global
+      callback_id: nucbot_schedule
+      description: Pick a channel, days and a time for a NucBot message to run
+    - name: Save as bug
+      type: message
+      callback_id: nucbot_bug_message
+      description: Turn this message into a bug card in Linear
+    - name: Save as feature request
+      type: message
+      callback_id: nucbot_feature_message
+      description: Turn this message into a feature card in Linear
+    - name: Summarize thread
+      type: message
+      callback_id: nucbot_summarize_thread
+      description: Get a summary of this thread in your DMs
+    - name: Ask NucBot
+      type: message
+      callback_id: nucbot_ask_message
+      description: Ask NucBot about this message and get the answer in your DMs
   slash_commands:
     - command: /nucbot
       description: Run a NucBot command or send it a message
@@ -79,6 +106,7 @@ oauth_config:
   scopes:
     bot:
       - app_mentions:read
+      - assistant:write
       - channels:history
       - channels:join
       - channels:read
@@ -96,6 +124,8 @@ settings:
   event_subscriptions:
     bot_events:
       - app_mention
+      - assistant_thread_context_changed
+      - assistant_thread_started
       - message.channels
       - message.groups
       - message.im
