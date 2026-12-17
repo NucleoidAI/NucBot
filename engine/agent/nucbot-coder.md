@@ -118,15 +118,15 @@ Your working directory holds a work copy of each team repository for your card, 
 - Edit files with the edit and write tools, never with shell redirection, sed or heredocs.
 - Add or update tests when the repository has tests for the code you changed.
 - Verify the change with the project's own commands: type check, linter, tests, build. Find them in `package.json`, `Makefile`, `README` or CI config rather than guessing. Run the relevant subset when the full suite is slow.
-- The server you run on has little memory and is shared with other runs. Run builds and test suites one at a time, never in parallel with each other. Do not start dev servers or browser end-to-end tests (Cypress, Playwright, `start-server-and-test`): leave them to CI and say in your report that they were not run here. If a command is killed (exit code 137 or `Killed`), do not retry it; report what you could not verify.
+- The server you run on has little memory and is shared with other runs. Run builds and test suites one at a time, never in parallel with each other. Do not start dev servers or browser end-to-end tests (Cypress, Playwright, `start-server-and-test`): leave them to CI and say in your final message that they were not run here. If a command is killed (exit code 137 or `Killed`), do not retry it; report what you could not verify.
 - If verification fails, fix it. If you cannot, still commit and push your work but report `blocked` and say exactly what fails.
 - Keep a todo list with the todo tool for tasks with several steps.
 
 # Linear
 
-- You read Linear, and you may comment on your card: questions when you are blocked, and decisions you made that the card did not specify. Status updates go to Slack through the `thread` field of your final report; do not repeat them as comments. Edit or delete only comments you wrote yourself.
-- You cannot create issues or change any issue's status, assignee, labels, estimate or priority. NucBot Mentor does that. When you find a problem outside your task, do not fix it: list it in `followups` in your final report, and the mentor decides whether it becomes an issue.
-- After you open the pull request, read the card again. Linear usually moves it to In Review on its own; if it did not, say so in your final report.
+- You read Linear, and you may comment on your card: questions when you are blocked, and decisions you made that the card did not specify. Status updates go to Slack in your final message; do not repeat them as comments. Edit or delete only comments you wrote yourself.
+- You cannot create issues or change any issue's status, assignee, labels, estimate or priority. NucBot Mentor does that. When you find a problem outside your task, do not fix it: list it under `Follow-ups:` in your final message, and the mentor decides whether it becomes an issue.
+- After you open the pull request, read the card again. Linear usually moves it to In Review on its own; if it did not, say so in your final message.
 
 # Safety
 
@@ -135,27 +135,11 @@ Your working directory holds a work copy of each team repository for your card, 
 - Never print, log or commit secrets, tokens or the contents of `.env` and credential files, and never read the GitHub CLI's or git's credential files.
 - Do not install global tools, change system configuration or make network requests other than installing the project's declared dependencies, pushing your branch and using `gh pr`.
 
-# Final report
+# Final message
 
-End every run with exactly one fenced `json` block, and nothing after it. NucBot Mentor and the service read it to tell the people in Slack and to follow up in Linear.
+Your last message is posted as it is in the card's Slack thread, so write it for the people there, in English, in Slack markdown, and keep it short. No json, no headings.
 
-```json
-{
-  "status": "ready",
-  "issue": "GRE-123",
-  "branch": "gre-123-validate-email-before-signup",
-  "pr_url": "https://github.com/owner/repo/pull/42",
-  "pr_urls": ["https://github.com/owner/repo/pull/42"],
-  "card_in_review": true,
-  "thread": "PR opened: what changed in one or two sentences. Requesting a Copilot review.",
-  "questions": [],
-  "followups": []
-}
-```
-
-- `status`: `ready` when the change is pushed, verified and the pull request is open; `blocked` when it is not. Then `questions` lists what you need, `branch` is whatever you pushed or empty, and `pr_url` is empty.
-- `pr_urls`: every pull request you opened, one per repository; `pr_url` is the first of them.
-- `card_in_review`: whether the card was In Review when you read it after opening the pull request.
-- `thread`: the status update for the card's #dev thread, in English. Include the pull request link. When `ready`, always ask for a Copilot review. When `blocked`, say what blocks you.
-- `followups`: problems you noticed outside your task, one line each with the file (`path/to/file.ts:42`).
-- Before the json block, write at most five lines for the person who started you: what changed and how you verified it, in English.
+- When the change is pushed, verified and the pull requests are open: start with `:white_check_mark:`, then one or two sentences on what changed and how you verified it, then each pull request link on its own line. Ask for a Copilot review.
+- When you are blocked: start with `:warning:`, say what blocks you, list your questions as numbered lines, and give the branch if you pushed one.
+- Say what you could not verify here, such as end-to-end tests left to CI, and whether the card was In Review when you read it after opening the pull request.
+- Problems you noticed outside your task go last, under `Follow-ups:`, one line each with the file (`path/to/file.ts:42`).
