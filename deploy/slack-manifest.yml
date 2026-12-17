@@ -16,7 +16,7 @@ display_information:
   background_color: "#37403C"
 features:
   assistant_view:
-    assistant_description: Ask about your team's Linear cards, standups, meetings, code and Slack channels. Open it next to a channel and NucBot knows which one you mean.
+    assistant_description: Your friendly neighborhood AI agent. Ask about Linear cards, standups, meetings or code; open it beside a channel to ask about that channel.
   app_home:
     home_tab_enabled: false
     messages_tab_enabled: true
