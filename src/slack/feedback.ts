@@ -15,8 +15,11 @@ export function featureRequest(text: string): string {
   return text.replace(FEATURE, "").trim()
 }
 
-export function isThumbsUp(reaction: string): boolean {
-  return /^(?:\+1|thumbsup)(?:::skin-tone-[2-6])?$/.test(reaction)
+export function isApproval(reaction: string): boolean {
+  const name = reaction.toLowerCase().replace(/::skin-tone-[2-6]$/, "")
+  if (name === "+1" || name === "thumbsup") return true
+  if (name.includes("nice")) return true
+  return name.split(/[_\-+]/).some((part) => /^(?:ok|okay|okey)$/.test(part))
 }
 
 export function suggestionTitle(text: string): string {

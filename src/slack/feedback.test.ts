@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test"
-import { featureRequest, feedbackKind, isThumbsUp, suggestionDescription, suggestionTitle } from "./feedback.ts"
+import { featureRequest, feedbackKind, isApproval, suggestionDescription, suggestionTitle } from "./feedback.ts"
 
 test("top-level messages from people are suggestions, #feature ones feature requests", () => {
   expect(feedbackKind({ ts: "1.1", user: "U1", text: "Let the mentor summarize Granola meetings" })).toBe("suggestion")
@@ -22,9 +22,9 @@ test("feature requests lose their tag", () => {
   expect(featureRequest("<#C123|feature> dark mode")).toBe("dark mode")
 })
 
-test("only thumbs up approves", () => {
-  for (const r of ["+1", "thumbsup", "+1::skin-tone-3"]) expect(isThumbsUp(r)).toBe(true)
-  for (const r of ["-1", "heart", "+1::skin-tone-9", "+100"]) expect(isThumbsUp(r)).toBe(false)
+test("thumbs up and emoji named ok or nice approve", () => {
+  for (const r of ["+1", "thumbsup", "+1::skin-tone-3", "ok", "ok_hand", "ok_hand::skin-tone-4", "ok_woman", "okay", "nice", "nice-job", "very_nice", "NICE"]) expect(isApproval(r)).toBe(true)
+  for (const r of ["-1", "heart", "+100", "broken_heart", "book", "cookie", "smoking", "joker", "+1::skin-tone-9"]) expect(isApproval(r)).toBe(false)
 })
 
 test("a suggestion becomes a card title and description", () => {

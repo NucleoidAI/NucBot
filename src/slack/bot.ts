@@ -14,7 +14,7 @@ import type { SlackPerson, Team } from "../server/team.ts"
 import type { SlackMessage } from "../hooks/threads.ts"
 import { importItems, type ImportResult } from "../hooks/service.ts"
 import { assignIssue, createCard, issueByIdentifier, linearViewer, startIssue } from "../hooks/linear.ts"
-import { featureRequest, feedbackKind, isThumbsUp, suggestionDescription, suggestionTitle, type FeedbackMessage } from "./feedback.ts"
+import { featureRequest, feedbackKind, isApproval, suggestionDescription, suggestionTitle, type FeedbackMessage } from "./feedback.ts"
 import {
   ACTION,
   SHORTCUT,
@@ -364,7 +364,7 @@ export class SlackBot {
 
     this.app.event("reaction_added", async ({ event }) => {
       const item = event.item as { type: string; channel?: string; ts?: string }
-      if (item.type !== "message" || !item.ts || item.channel !== this.options.feedbackChannel || !isThumbsUp(event.reaction)) return
+      if (item.type !== "message" || !item.ts || item.channel !== this.options.feedbackChannel || !isApproval(event.reaction)) return
       void this.approveSuggestion(item.ts, event.user)
     })
 
@@ -1464,7 +1464,7 @@ export class SlackBot {
       this.cardUrls.set(card.identifier, card.url)
       await startIssue(linearKey, card.identifier)
       await say(
-        `:+1: <@${approver}> approved this suggestion. I opened <${card.url}|${card.identifier}> for it, assigned to NucBot and in progress: the coder starts in this thread within a minute and posts the pull request here.`,
+        `<@${approver}> approved this suggestion. I opened <${card.url}|${card.identifier}> for it, assigned to NucBot and in progress: the coder starts in this thread within a minute and posts the pull request here.`,
       )
     } catch (err) {
       await say(`✘ I could not start on this suggestion: ${err instanceof Error ? err.message : String(err)}`)
