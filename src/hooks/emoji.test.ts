@@ -29,7 +29,7 @@ test("hooks refuse an unknown emoji, check again with a fresh list, and preview 
   const fetched: boolean[] = []
   const bot: HookBot = {
     postMessage: async () => "1.1",
-    runHookAgent: async () => {},
+    runHookAgent: async () => undefined,
     channelHistory: async () => [],
     customEmoji: async (fresh) => {
       fetched.push(Boolean(fresh))

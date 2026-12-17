@@ -14,7 +14,7 @@ import { noteSaid, observe, prune, pruneSaid, stalledEvent, stalledKey, type Sai
 
 export type HookBot = {
   postMessage(channel: string, threadTs: string | undefined, text: string): Promise<string | undefined>
-  runHookAgent(channel: string, threadTs: string | undefined, agent: string, text: string, title: string): Promise<void>
+  runHookAgent(channel: string, threadTs: string | undefined, agent: string, text: string, title: string): Promise<string | undefined>
   channelHistory(channel: string, oldest: number): Promise<SlackMessage[]>
   customEmoji?(fresh?: boolean): Promise<CustomEmoji | undefined>
 }
@@ -371,18 +371,34 @@ export class Hooks {
       } else {
         entry.channel = where.channel
         entry.threadTs = where.threadTs
+        const opens = !where.threadTs && hook.target.kind !== "channel" ? event.issueId : undefined
+        let ts: string | undefined
         if (hook.action.kind === "template") {
           const blank = Object.fromEntries((eventInfo(hook.event)?.vars ?? []).map((v) => [v, ""]))
           const text = render(hook.action.text, { ...blank, ...this.mentions(event) }).replace(/[ \t]{2,}/g, " ")
-          const ts = await this.options.bot.postMessage(where.channel, where.threadTs, text)
-          if (!where.threadTs) entry.threadTs = ts
+          ts = await this.options.bot.postMessage(where.channel, where.threadTs, text)
         } else {
           const details = Object.entries(this.mentions(event))
             .filter(([k, v]) => v && !k.endsWith(".link"))
             .map(([k, v]) => `- ${k}: ${v}`)
             .join("\n")
-          await this.options.bot.runHookAgent(where.channel, where.threadTs, hook.action.agent, `${hook.action.text}\n\nWhat happened: ${event.summary}\n${details}`, hook.name)
+          const link = event.vars["issue.link"]
+          const place = where.threadTs
+            ? "You are in the card's Slack thread."
+            : link
+              ? `The card has no Slack thread yet, so this message starts one in the channel. Name the card with its link, ${link}, in your message.`
+              : ""
+          const title = link && !where.threadTs ? `${hook.name} · ${link}` : hook.name
+          ts = await this.options.bot.runHookAgent(
+            where.channel,
+            where.threadTs,
+            hook.action.agent,
+            `${hook.action.text}\n\nWhat happened: ${event.summary}\n${details}${place ? `\n\n${place}` : ""}`,
+            title,
+          )
         }
+        if (!where.threadTs) entry.threadTs = ts
+        if (opens && ts) this.claimThread(where.channel, opens, ts)
         if (event.type === "card.quiet" && event.issueId) this.state.nudged[event.issueId] = entry.at
         hook.fired++
         hook.lastFiredAt = entry.at

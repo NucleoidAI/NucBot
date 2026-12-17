@@ -165,7 +165,7 @@ test("hooks post in the issue thread, mention linked people and never post twice
       posts.push({ channel, threadTs, text })
       return "999.1"
     },
-    runHookAgent: async () => {},
+    runHookAgent: async () => undefined,
     channelHistory: async () => [],
   }
   const team = new Team(path.join(dir, "team.json"))
@@ -210,7 +210,7 @@ test("a thread gets a nudge when its branch and pull request stay quiet", async 
       posts.push({ channel, threadTs, text })
       return "999.1"
     },
-    runHookAgent: async () => {},
+    runHookAgent: async () => undefined,
     channelHistory: async () => [],
   }
   const now = Date.now()
@@ -251,7 +251,7 @@ test("a thread gets a nudge when its branch and pull request stay quiet", async 
 })
 
 test("hooks export without their history and import once, from an export or a raw hooks.json", async () => {
-  const bot: HookBot = { postMessage: async () => undefined, runHookAgent: async () => {}, channelHistory: async () => [] }
+  const bot: HookBot = { postMessage: async () => undefined, runHookAgent: async () => undefined, channelHistory: async () => [] }
   const make = () => new Hooks({ file: path.join(mkdtempSync(path.join(os.tmpdir(), "hooks-")), "hooks.json"), bot, github: new GitHubAccount({}), agents: AGENTS, env: {} })
   const source = make()
   await source.create(input())
@@ -264,4 +264,35 @@ test("hooks export without their history and import once, from an export or a ra
   expect(target.list().map((h) => [h.name, h.enabled, h.fired])).toEqual([["PR opened", true, 0], ["Off", false, 0]])
   expect(await target.importHooks({ nextId: 9, hooks: [...source.list(), input({ name: "Bad", event: "nope" })], log: [] })).toEqual({ added: 0, skipped: 2, errors: ["Bad: Pick what the hook waits for"] })
   await expect(target.importHooks({ schedules: [] })).rejects.toThrow("no hooks")
+})
+
+test("an agent hook for a card with no thread names the card and keeps the thread it opens", async () => {
+  const dir = mkdtempSync(path.join(os.tmpdir(), "hooks-open-"))
+  const runs: { channel: string; threadTs?: string; text: string; title: string }[] = []
+  const bot: HookBot = {
+    postMessage: async () => undefined,
+    runHookAgent: async (channel, threadTs, _agent, text, title) => {
+      runs.push({ channel, threadTs, text, title })
+      return threadTs ?? "500.1"
+    },
+    channelHistory: async () => [],
+  }
+  const hooks = new Hooks({ file: path.join(dir, "hooks.json"), bot, github: new GitHubAccount({}), team: new Team(path.join(dir, "team.json")), agents: AGENTS, env: {} })
+  await hooks.create(input({ name: "Quiet", event: "issue.status", action: { kind: "agent", agent: "nucbot-manager", text: "Nudge the assignee." } }))
+  const event = (key: string): HookEvent => ({
+    type: "issue.status",
+    key,
+    at: Date.now(),
+    summary: "GRE-113 moved",
+    issueId: "GRE-113",
+    status: "In Progress",
+    vars: { "issue.id": "GRE-113", "issue.link": "<https://linear.app/acme/issue/GRE-113|GRE-113 Review docs>", to: "In Progress" },
+  })
+  await hooks.dispatch([event("a")])
+  expect(runs[0]).toMatchObject({ channel: "C0DEV", threadTs: undefined, title: "Quiet · <https://linear.app/acme/issue/GRE-113|GRE-113 Review docs>" })
+  expect(runs[0]!.text).toContain("no Slack thread yet")
+  expect(hooks.threads()[0]).toMatchObject({ issue: "GRE-113", channel: "C0DEV", ts: "500.1", source: "nucbot" })
+  await hooks.dispatch([event("b")])
+  expect(runs[1]).toMatchObject({ channel: "C0DEV", threadTs: "500.1" })
+  expect(runs[1]!.text).toContain("You are in the card's Slack thread.")
 })

@@ -915,7 +915,7 @@ export class SlackBot {
     return list
   }
 
-  async runHookAgent(channel: string, threadTs: string | undefined, agent: string, text: string, title: string) {
+  async runHookAgent(channel: string, threadTs: string | undefined, agent: string, text: string, title: string): Promise<string | undefined> {
     let ts = threadTs
     if (!ts) ts = (await this.client.chat.postMessage({ channel, text: `🪝 ${title}` })).ts
     if (!ts) throw new Error("Could not post to the channel")
@@ -925,6 +925,7 @@ export class SlackBot {
       const { ref } = await this.resolveRepo(msg)
       await this.launch(key, msg, agent, ref)
     })
+    return ts
   }
 
   async startCard(card: Card) {
