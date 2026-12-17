@@ -14,6 +14,9 @@ export type PrNode = {
   body?: string | null
   author?: { login: string } | null
   mergedBy?: { login: string } | null
+  mergeCommit?: { oid: string } | null
+  mergeable?: "MERGEABLE" | "CONFLICTING" | "UNKNOWN"
+  baseRefName?: string
   headRefName: string
   repository: { nameWithOwner: string }
   reviews?: { nodes: { id: string; state: string; submittedAt?: string | null; author?: { login: string } | null }[] }
@@ -25,6 +28,9 @@ const FIELDS = `
   number title url state merged isDraft createdAt updatedAt mergedAt closedAt body
   author { login }
   mergedBy { login }
+  mergeCommit { oid }
+  mergeable
+  baseRefName
   headRefName
   repository { nameWithOwner }
   reviews(last: 20) { nodes { id state submittedAt author { login } } }
@@ -153,6 +159,29 @@ export function ciState(pr: PrNode): { sha: string; state: string } | undefined 
   return { sha: commit.oid, state: commit.statusCheckRollup?.state ?? "NONE" }
 }
 
+export function fixReasons(
+  pr: PrNode,
+  since: number,
+  login: string,
+  teamKeys: Set<string>,
+  done: { reviews?: string[]; conflict?: string } = {},
+): { reasons: string[]; reviews: string[]; conflict?: string } {
+  const none = { reasons: [], reviews: [] }
+  if (pr.state !== "OPEN" || pr.isDraft || pr.author?.login?.toLowerCase() !== login.toLowerCase() || !issueIdOf(pr, teamKeys)) return none
+  const reasons: string[] = []
+  const recent = (pr.reviews?.nodes ?? []).filter(
+    (r) => r.submittedAt && Date.parse(r.submittedAt) >= since && !done.reviews?.includes(r.id) && r.author?.login?.toLowerCase() !== login.toLowerCase(),
+  )
+  const asked = recent.filter((r) => r.state === "CHANGES_REQUESTED")
+  const copilot = recent.filter((r) => r.state === "COMMENTED" && /copilot/i.test(r.author?.login ?? ""))
+  if (asked.length) reasons.push(`${[...new Set(asked.map((r) => r.author?.login ?? "someone"))].join(", ")} asked for changes`)
+  if (copilot.length) reasons.push("Copilot reviewed it")
+  const head = pr.commits?.nodes[0]?.commit.oid
+  const conflict = pr.mergeable === "CONFLICTING" && head && head !== done.conflict ? head : undefined
+  if (conflict) reasons.push(`it conflicts with \`${pr.baseRefName ?? "the base branch"}\``)
+  return { reasons, reviews: [...asked, ...copilot].map((r) => r.id), conflict }
+}
+
 export function prEvents(pr: PrNode, since: number, ci: Record<string, string>, teamKeys: Set<string>, record: boolean): HookEvent[] {
   const events: HookEvent[] = []
   const at = (value?: string | null) => (value ? Date.parse(value) : 0)
@@ -165,7 +194,10 @@ export function prEvents(pr: PrNode, since: number, ci: Record<string, string>, 
 
   if (at(pr.createdAt) >= since) add("pr.opened", `pr.opened:${ref(pr)}`, at(pr.createdAt), `Pull request ${name} opened by ${vars["pr.author"]}`)
   if (pr.merged && at(pr.mergedAt) >= since)
-    add("pr.merged", `pr.merged:${ref(pr)}`, at(pr.mergedAt), `Pull request ${name} merged`, { actor: pr.mergedBy?.login ?? "someone" })
+    add("pr.merged", `pr.merged:${ref(pr)}`, at(pr.mergedAt), `Pull request ${name} merged`, {
+      actor: pr.mergedBy?.login ?? "someone",
+      ...(pr.mergeCommit?.oid ? { "pr.merge_sha": pr.mergeCommit.oid } : {}),
+    })
   if (pr.state === "CLOSED" && !pr.merged && at(pr.closedAt) >= since)
     add("pr.closed", `pr.closed:${ref(pr)}`, at(pr.closedAt), `Pull request ${name} closed without merging`, { actor: "someone" })
   for (const review of pr.reviews?.nodes ?? []) {

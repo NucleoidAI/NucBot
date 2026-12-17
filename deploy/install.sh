@@ -85,12 +85,14 @@ if grep -Eq '^[[:space:]]*(export[[:space:]]+)?(GH_TOKEN|GITHUB_TOKEN)[[:space:]
   echo "GitHub: using the token in .env"
 else
   command -v gh >/dev/null || fail "gh is not installed; install it and log in as the NucBot account, or set GH_TOKEN in .env"
-  gh_dir=""
-  if ! gh auth token --hostname github.com >/dev/null 2>&1; then
+  gh_dir="${NUCBOT_GH_CONFIG_DIR:-}"
+  if [ -z "$gh_dir" ] && ! gh auth token --hostname github.com >/dev/null 2>&1; then
     [ -n "${SUDO_USER:-}" ] && gh_dir="$(getent passwd "$SUDO_USER" | cut -d: -f6)/.config/gh"
-    if [ -z "$gh_dir" ] || ! GH_CONFIG_DIR="$gh_dir" gh auth token --hostname github.com >/dev/null 2>&1; then
-      fail "gh is not logged in for root${SUDO_USER:+ or $SUDO_USER} (a token kept in a keyring cannot be read by the service; log in with gh auth login --insecure-storage, or set GH_TOKEN in .env)"
-    fi
+    [ -n "$gh_dir" ] || fail "gh is not logged in for root (a token kept in a keyring cannot be read by the service; log in with gh auth login --insecure-storage, or set GH_TOKEN in .env)"
+  fi
+  if [ -n "$gh_dir" ]; then
+    GH_CONFIG_DIR="$gh_dir" gh auth token --hostname github.com >/dev/null 2>&1 \
+      || fail "gh is not logged in for root or in $gh_dir (a token kept in a keyring cannot be read by the service; log in with gh auth login --insecure-storage, or set GH_TOKEN in .env)"
     GH_ENV="Environment=GH_CONFIG_DIR=$gh_dir"
   fi
   if [ -n "$gh_dir" ] && as_agent test -r "$gh_dir/hosts.yml"; then
@@ -132,9 +134,49 @@ ProtectSystem=full
 WantedBy=multi-user.target
 EOF
 
+UPDATE_UNIT="/etc/systemd/system/$SERVICE-update"
+if grep -Eq '^[[:space:]]*(export[[:space:]]+)?NUCBOT_AUTO_UPDATE[[:space:]]*=[[:space:]]*"?(1|true|yes|on)"?[[:space:]]*$' "$ROOT/.env"; then
+  UPDATE_BRANCH="$(sed -nE 's/^[[:space:]]*(export[[:space:]]+)?NUCBOT_UPDATE_BRANCH[[:space:]]*=[[:space:]]*"?([^"[:space:]]+)"?.*/\2/p' "$ROOT/.env" | tail -n1)"
+  cat >"$UPDATE_UNIT.service" <<EOF
+[Unit]
+Description=Deploy NucBot when its branch moves
+After=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=$ROOT/deploy/auto-update.sh
+Environment=BUN=$BUN
+Environment=NUCBOT_SERVICE=$SERVICE
+Environment=NUCBOT_DATA_DIR=$DATA_DIR
+Environment=NUCBOT_UPDATE_BRANCH=${UPDATE_BRANCH:-main}
+EOF
+  cat >"$UPDATE_UNIT.timer" <<EOF
+[Unit]
+Description=Check for a new NucBot every two minutes
+
+[Timer]
+OnBootSec=5min
+OnUnitInactiveSec=2min
+
+[Install]
+WantedBy=timers.target
+EOF
+  AUTO_UPDATE=1
+else
+  AUTO_UPDATE=0
+fi
+
 systemctl daemon-reload
 systemctl enable "$SERVICE" >/dev/null
 systemctl restart "$SERVICE"
+if [ "$AUTO_UPDATE" = 1 ]; then
+  systemctl enable --now "$SERVICE-update.timer" >/dev/null
+  echo "Auto update: deploys origin/${UPDATE_BRANCH:-main} within a few minutes of a merge (journalctl -u $SERVICE-update)"
+elif [ -f "$UPDATE_UNIT.timer" ]; then
+  systemctl disable --now "$SERVICE-update.timer" >/dev/null 2>&1 || true
+  rm -f "$UPDATE_UNIT.timer" "$UPDATE_UNIT.service"
+  systemctl daemon-reload
+fi
 
 echo "NucBot is running as the $SERVICE service; the agent runs as $AGENT_USER."
 echo "Logs: journalctl -u $SERVICE -f"

@@ -37,8 +37,26 @@ function quote(text: string): string {
   return text
     .trim()
     .split("\n")
-    .map((l) => `> ${l}`)
+    .map((l) => (l.trim() ? `> ${l}` : ">"))
     .join("\n")
+}
+
+export function mentionedUsers(text: string): string[] {
+  return [...new Set([...text.matchAll(/<@([A-Z0-9]+)(?:\|[^>]*)?>/g)].map((m) => m[1]!))]
+}
+
+export function slackToMarkdown(text: string, names: Record<string, string> = {}): string {
+  return text
+    .replace(/<@([A-Z0-9]+)(?:\|([^>]*))?>/g, (_, id: string, label?: string) => `@${names[id] ?? label ?? id}`)
+    .replace(/<#[A-Z0-9]+\|([^>]*)>/g, (_, name: string) => `#${name}`)
+    .replace(/<#([A-Z0-9]+)>/g, (_, id: string) => `#${id}`)
+    .replace(/<!(here|channel|everyone)(?:\|[^>]*)?>/g, (_, who: string) => `@${who}`)
+    .replace(/<!subteam\^[A-Z0-9]+\|([^>]*)>/g, (_, name: string) => name)
+    .replace(/<((?:https?|mailto):[^>|]+)\|([^>]*)>/g, (_, url: string, label: string) => `[${label}](${url})`)
+    .replace(/<((?:https?|mailto):[^>]+)>/g, (_, url: string) => url)
+    .replace(/&lt;/g, "<")
+    .replace(/&gt;/g, ">")
+    .replace(/&amp;/g, "&")
 }
 
 export function draftPrompt(input: { text: string; author: string; repo: string }): string {
@@ -58,11 +76,15 @@ export function draftPrompt(input: { text: string; author: string; repo: string 
   ].join("\n\n")
 }
 
-export function mergedPrompt(input: { author: string; pr: string; card: string }): string {
+export function livePrompt(input: { author: string; pr: string; card: string }): string {
   return [
-    `The pull request for this suggestion was merged: ${input.pr} (card ${input.card}).`,
-    `Write one short, playful sentence for this thread in its language: start with <@${input.author}>'s mention, tell them you added the feature to yourself and that it goes live with NucBot's next deploy, and add a fitting NucBot custom emoji from the available list. Your whole reply is posted as the message: no json block, nothing before or after it.`,
+    `The pull request for this suggestion was merged and NucBot now runs it: ${input.pr} (card ${input.card}).`,
+    `Write one short, playful sentence for this thread in its language: start with <@${input.author}>'s mention, say the feature is live and you can already feel the difference, thank them for the idea, and add a fitting NucBot custom emoji from the available list. Your whole reply is posted as the message: no json block, nothing before or after it.`,
   ].join("\n\n")
+}
+
+export function liveFallback(author: string, pr: string): string {
+  return `<@${author}> ${pr} is live: I've changed a little :smile: I can already feel the difference, thanks for the idea! :sparkles:`
 }
 
 function lenientJson(raw: string): unknown {

@@ -144,8 +144,10 @@ async function main() {
     coderChannel: process.env.NUCBOT_CODER_CHANNEL || undefined,
     linearKey: process.env.LINEAR_API_KEY || undefined,
     land: new Land(parseLandTargets(process.env.NUCBOT_LAND_WORKFLOWS), () => github.token()),
-    cardThread: (id): Promise<{ ts: string } | undefined> =>
-      process.env.NUCBOT_CODER_CHANNEL ? hooks.threadIn(process.env.NUCBOT_CODER_CHANNEL, id) : Promise.resolve(undefined),
+    deployedHas: async (sha) =>
+      /^[0-9a-f]{7,40}$/.test(sha) && (await Bun.$`git -C ${ROOT} merge-base --is-ancestor ${sha} HEAD`.nothrow().quiet()).exitCode === 0,
+    cardThread: (id, search): Promise<{ ts: string } | undefined> =>
+      process.env.NUCBOT_CODER_CHANNEL ? hooks.threadIn(process.env.NUCBOT_CODER_CHANNEL, id, search) : Promise.resolve(undefined),
     claimThread: (id, channel, ts) => hooks.claimThread(channel, id, ts),
     feedbackChannel: process.env.NUCBOT_FEEDBACK_CHANNEL || undefined,
     feedbackRepo: process.env.NUCBOT_FEEDBACK_REPO || undefined,
@@ -155,7 +157,9 @@ async function main() {
   await bot.start()
 
   const hookAgents = [SLACK_AGENTS.mentor!, SLACK_AGENTS.docs!]
-  const hooks: Hooks = new Hooks({ file: path.join(dataDir, "hooks.json"), bot, github, team, agents: hookAgents, onEvent: (event) => bot.githubEvent(event) })
+  const hooks: Hooks = new Hooks({ file: path.join(dataDir, "hooks.json"), bot, github, team, agents: hookAgents, onEvent: (event) => bot.githubEvent(event),
+    fix: coderEngine && process.env.NUCBOT_CODER_CHANNEL && process.env.LINEAR_API_KEY && process.env.NUCBOT_AUTO_FIX !== "false" ? (request) => bot.fixPullRequest(request) : undefined,
+  })
   bot.watchChannels((channel, message) => hooks.observe(channel, message))
   hooks.start()
 

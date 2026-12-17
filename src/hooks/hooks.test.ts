@@ -5,7 +5,7 @@ import path from "node:path"
 import { GitHubAccount } from "../github/account.ts"
 import { Team } from "../server/team.ts"
 import { render, type HookEvent } from "./catalog.ts"
-import { issueIdOf, prEvents, type PrNode } from "./github.ts"
+import { fixReasons, issueIdOf, prEvents, type PrNode } from "./github.ts"
 import { checkHook, matches, type Hook } from "./hook.ts"
 import { issueEvents, type IssueNode } from "./linear.ts"
 import { Hooks, type HookBot } from "./service.ts"
@@ -90,13 +90,14 @@ test("pull request events come from what changed since the last look", () => {
   expect(prEvents(pr({ commits: { nodes: [{ commit: { oid: "abc", statusCheckRollup: { state: "FAILURE" } } }] } }), later, ci, KEYS, true)).toEqual([])
 
   const reviewed = prEvents(
-    pr({ reviews: { nodes: [{ id: "r1", state: "APPROVED", submittedAt: "2026-12-14T11:05:00Z", author: { login: "mehmet" } }] }, merged: true, state: "MERGED", mergedAt: "2026-12-14T11:10:00Z", mergedBy: { login: "ayse" } }),
+    pr({ reviews: { nodes: [{ id: "r1", state: "APPROVED", submittedAt: "2026-12-14T11:05:00Z", author: { login: "mehmet" } }] }, merged: true, state: "MERGED", mergedAt: "2026-12-14T11:10:00Z", mergedBy: { login: "ayse" }, mergeCommit: { oid: "f00d" } }),
     later,
     ci,
     KEYS,
     true,
   )
   expect(reviewed.map((e) => e.type).sort()).toEqual(["pr.approved", "pr.merged"])
+  expect(reviewed.find((e) => e.type === "pr.merged")!.vars["pr.merge_sha"]).toBe("f00d")
 
   const baseline: Record<string, string> = {}
   expect(prEvents(pr({ commits: { nodes: [{ commit: { oid: "x", statusCheckRollup: { state: "SUCCESS" } } }] } }), later, baseline, KEYS, false)).toEqual([])
@@ -329,4 +330,36 @@ test("a card's thread older than a month is found by searching back to when the 
   } finally {
     globalThis.fetch = realFetch
   }
+})
+
+test("fixReasons starts /fix on NucBot's own pull requests once per review or conflict", () => {
+  const since = Date.parse("2026-12-14T11:00:00Z")
+  const review = (id: string, state: string, login: string, at = "2026-12-14T11:05:00Z") => ({ id, state, submittedAt: at, author: { login } })
+  const mine = (over: Partial<PrNode> = {}) => pr({ author: { login: "NucBot-ai" }, baseRefName: "main", ...over })
+
+  expect(fixReasons(pr({ reviews: { nodes: [review("r1", "CHANGES_REQUESTED", "mehmet")] } }), since, "nucbot-ai", KEYS).reasons).toEqual([])
+  expect(fixReasons(mine({ headRefName: "fix-login", title: "Fix login" }), since, "nucbot-ai", KEYS).reasons).toEqual([])
+
+  const reviewed = mine({
+    reviews: {
+      nodes: [
+        review("r0", "CHANGES_REQUESTED", "mehmet", "2026-12-14T10:00:00Z"),
+        review("r1", "CHANGES_REQUESTED", "mehmet"),
+        review("r2", "COMMENTED", "copilot-pull-request-reviewer"),
+        review("r3", "COMMENTED", "ayse"),
+        review("r4", "APPROVED", "ali"),
+      ],
+    },
+  })
+  const first = fixReasons(reviewed, since, "nucbot-ai", KEYS)
+  expect(first.reasons).toEqual(["mehmet asked for changes", "Copilot reviewed it"])
+  expect(first.reviews).toEqual(["r1", "r2"])
+  expect(fixReasons(reviewed, since, "nucbot-ai", KEYS, { reviews: first.reviews }).reasons).toEqual([])
+
+  const conflicting = mine({ mergeable: "CONFLICTING" })
+  const conflict = fixReasons(conflicting, since, "nucbot-ai", KEYS)
+  expect(conflict).toEqual({ reasons: ["it conflicts with `main`"], reviews: [], conflict: "abc" })
+  expect(fixReasons(conflicting, since, "nucbot-ai", KEYS, { conflict: "abc" }).reasons).toEqual([])
+  expect(fixReasons(mine({ mergeable: "CONFLICTING", isDraft: true }), since, "nucbot-ai", KEYS).reasons).toEqual([])
+  expect(fixReasons(mine({ mergeable: "CONFLICTING", state: "MERGED" }), since, "nucbot-ai", KEYS).reasons).toEqual([])
 })
