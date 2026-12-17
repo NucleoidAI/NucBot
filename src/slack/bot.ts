@@ -59,6 +59,7 @@ export type SlackBotOptions = {
   coderChannel?: string
   linearKey?: string
   cardThread?: (id: string) => Promise<{ ts: string } | undefined>
+  claimThread?: (id: string, channel: string, ts: string) => void
   land?: Land
 }
 
@@ -661,8 +662,11 @@ export class SlackBot {
     const channel = this.options.coderChannel
     if (!channel) return undefined
     const known = await this.options.cardThread?.(card.identifier).catch(() => undefined)
-    const ts = known?.ts ?? (await this.postMessage(channel, undefined, `:hammer_and_wrench: ${cardLink(card)}`))
-    return ts ? { channel, threadTs: ts } : undefined
+    if (known) return { channel, threadTs: known.ts }
+    const ts = await this.postMessage(channel, undefined, `:hammer_and_wrench: ${cardLink(card)}`)
+    if (!ts) return undefined
+    this.options.claimThread?.(card.identifier, channel, ts)
+    return { channel, threadTs: ts }
   }
 
   private async runCard(key: string, msg: Incoming, card: Card, command?: SlashCommand) {

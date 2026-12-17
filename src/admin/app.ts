@@ -1699,7 +1699,7 @@ type Hook = {
 }
 type SourceStatus = { enabled: boolean; at?: number; error?: string; note?: string }
 type HookLog = { at: number; hookId: number; hook: string; summary: string; result: "posted" | "skipped" | "failed"; detail?: string; channel?: string; channelName?: string; threadUrl?: string }
-type IssueThread = { issue: string; channel: string; ts: string; source: "linear" | "mention"; at: number; channelName?: string; threadUrl?: string }
+type IssueThread = { issue: string; channel: string; ts: string; source: "nucbot" | "linear" | "mention"; at: number; channelName?: string; threadUrl?: string }
 type HooksData = {
   hooks: Hook[]
   events: HookEventInfo[]
@@ -2040,7 +2040,7 @@ async function hooksPage(): Promise<HTMLElement> {
                   { class: "list__item list__item--row thread-row" },
                   h("span", { class: "thread-row__issue" }, brand("linear", 13), h("span", { class: "mono strong" }, t.issue)),
                   h("span", { class: "thread-row__where" }, icon("thread", 14), t.threadUrl ? h("a", { class: "link", href: t.threadUrl, target: "_blank", rel: "noreferrer" }, t.channelName ?? t.channel) : h("span", {}, t.channelName ?? t.channel)),
-                  h("span", { class: "sub" }, t.source === "linear" ? "Linear’s post" : "Mentioned"),
+                  h("span", { class: "sub" }, t.source === "nucbot" ? "NucBot’s post" : t.source === "linear" ? "Linear’s post" : "Mentioned"),
                   h("span", { class: "sub list__end" }, relative(t.at)),
                 ),
               ),

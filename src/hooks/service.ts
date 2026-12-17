@@ -207,6 +207,12 @@ export class Hooks {
     return found
   }
 
+  claimThread(channel: string, id: string, ts: string) {
+    this.state.threads[id] = { channel, ts, source: "nucbot", at: Date.now() }
+    prune(this.state.threads)
+    this.save()
+  }
+
   threadCount(): number {
     return Object.keys(this.state.threads).length
   }

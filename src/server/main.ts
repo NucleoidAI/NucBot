@@ -146,6 +146,7 @@ async function main() {
     land: new Land(parseLandTargets(process.env.NUCBOT_LAND_WORKFLOWS), () => github.token()),
     cardThread: (id): Promise<{ ts: string } | undefined> =>
       process.env.NUCBOT_CODER_CHANNEL ? hooks.threadIn(process.env.NUCBOT_CODER_CHANNEL, id) : Promise.resolve(undefined),
+    claimThread: (id, channel, ts) => hooks.claimThread(channel, id, ts),
   })
   await bot.start()
 

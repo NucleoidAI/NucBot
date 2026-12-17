@@ -146,6 +146,17 @@ test("Linear's post sets an issue's thread, mentions only fill gaps", () => {
   expect(threads["UTF-8"]).toBeUndefined()
 })
 
+test("a thread NucBot opened for a card keeps it when Linear posts the card later", () => {
+  const threads: Record<string, ThreadRef> = { "GRE-32": { channel: "C0DEV", ts: "90.1", source: "nucbot", at: 1 } }
+  const linearPost = { ts: "100.1", bot_id: "B1", bot_profile: { name: "Linear" }, attachments: [{ title_link: "https://linear.app/acme/issue/GRE-32/dialog" }] }
+  observe(threads, "C0DEV", linearPost, KEYS)
+  expect(threads["GRE-32"]).toMatchObject({ ts: "90.1", source: "nucbot" })
+  observe(threads, "C0DEV", { ts: "110.1", text: "GRE-32 looks off", user: "U1" }, KEYS)
+  expect(threads["GRE-32"]).toMatchObject({ ts: "90.1", source: "nucbot" })
+  observe(threads, "C0OTHER", { ...linearPost, ts: "120.1" }, KEYS)
+  expect(threads["GRE-32"]).toMatchObject({ channel: "C0OTHER", ts: "120.1", source: "linear" })
+})
+
 test("hooks post in the issue thread, mention linked people and never post twice", async () => {
   const dir = mkdtempSync(path.join(os.tmpdir(), "hooks-"))
   const posts: { channel: string; threadTs?: string; text: string }[] = []

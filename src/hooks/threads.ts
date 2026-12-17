@@ -1,6 +1,6 @@
 import { waited, type HookEvent } from "./catalog.ts"
 
-export type ThreadRef = { channel: string; ts: string; source: "linear" | "mention"; at: number }
+export type ThreadRef = { channel: string; ts: string; source: "nucbot" | "linear" | "mention"; at: number }
 
 export type Said = { channel: string; threadTs: string; ts: string; at: number; user: string; text: string }
 
@@ -44,6 +44,7 @@ export function observe(
   for (const id of ids) {
     const current = threads[id]
     if (linear && root) {
+      if (current?.source === "nucbot" && current.channel === channel) continue
       threads[id] = { channel, ts, source: "linear", at: now }
       changed.push(id)
     } else if (!current || (current.source === "mention" && current.ts !== ts)) {
