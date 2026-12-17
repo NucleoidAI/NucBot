@@ -1,5 +1,5 @@
 import { afterEach, expect, test } from "bun:test"
-import { cardBranches, dockmonUpdate, Land, parseLandTargets, touchesWorkflows } from "./land.ts"
+import { cardBranches, dockmonUpdate, Land, parseLandRequest, parseLandTargets, touchesWorkflows, validBranch } from "./land.ts"
 
 const realFetch = globalThis.fetch
 afterEach(() => {
@@ -68,4 +68,59 @@ test("start runs the workflow on the card's branch with environment land", async
   expect(dispatch.method).toBe("POST")
   expect(dispatch.url).toContain("/repos/nucleoidai/nuc/actions/workflows/nuc.yml/dispatches")
   expect(JSON.parse(dispatch.body!)).toEqual({ ref: "gre-165-icons", inputs: { environment: "land" } })
+})
+
+test("parseLandRequest reads a branch, with or without its repository", () => {
+  expect(parseLandRequest("logic-add-node")).toEqual({ branch: "logic-add-node" })
+  expect(parseLandRequest("centaurai logic-add-node")).toEqual({ repo: "centaurai", branch: "logic-add-node" })
+  expect(parseLandRequest("canmingir/centaurai:feature/x")).toEqual({ repo: "canmingir/centaurai", branch: "feature/x" })
+  expect(parseLandRequest("a b c")).toBeUndefined()
+})
+
+test("validBranch accepts branch names and refuses the rest", () => {
+  for (const ok of ["main", "gre-32-dialog", "feature/x.y", "v1.2_fix"]) expect(validBranch(ok)).toBe(true)
+  for (const bad of ["", "-x", "a..b", "a/", "x.lock", "a b", "a;b", "../etc"]) expect(validBranch(bad)).toBe(false)
+})
+
+function branches(have: Record<string, string[]>, calls: { method: string; url: string; body?: string }[]) {
+  globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+    const url = String(input)
+    calls.push({ method: init?.method ?? "GET", url, body: init?.body as string | undefined })
+    const json = (data: unknown) => new Response(JSON.stringify(data), { status: 200 })
+    const branch = url.match(/\/repos\/([^/]+\/[^/]+)\/branches\/(.+)$/)
+    if (branch) return have[branch[1]!]?.includes(decodeURIComponent(branch[2]!)) ? json({ name: branch[2] }) : new Response("no", { status: 404 })
+    if (/\/repos\/[^/]+\/[^/]+$/.test(url)) return json({ default_branch: "main" })
+    if (url.includes("/compare/")) return json({ files: [{ filename: "api/a.ts" }] })
+    if (url.includes("/dispatches")) return new Response(null, { status: 204 })
+    if (url.includes("/runs?")) return json({ workflow_runs: [{ html_url: "https://github.com/run/2", status: "queued", conclusion: null, created_at: new Date().toISOString() }] })
+    return new Response("not found", { status: 404 })
+  }) as typeof fetch
+}
+
+const two = () => new Land(parseLandTargets("NucleoidAI/nuc:nuc.yml,canmingir/centaurai:centaur.yml:canmingir/centaur-land"), async () => "token", async () => {})
+
+test("startBranch finds the repository that has the branch and deploys it", async () => {
+  const calls: { method: string; url: string; body?: string }[] = []
+  branches({ "canmingir/centaurai": ["logic-add-node"] }, calls)
+  const result = await two().startBranch("logic-add-node")
+  expect(result).toMatchObject({ ok: true, branch: "logic-add-node", target: { workflow: "centaur.yml", image: "canmingir/centaur-land" } })
+  const dispatch = calls.find((c) => c.url.includes("/dispatches"))!
+  expect(dispatch.url).toContain("/repos/canmingir/centaurai/actions/workflows/centaur.yml/dispatches")
+  expect(JSON.parse(dispatch.body!)).toEqual({ ref: "logic-add-node", inputs: { environment: "land" } })
+})
+
+test("startBranch asks which repository when the branch is in several, and checks the named one", async () => {
+  const calls: { method: string; url: string }[] = []
+  branches({ "nucleoidai/nuc": ["main"], "canmingir/centaurai": ["main"] }, calls)
+  const both = await two().startBranch("main")
+  expect(both.ok).toBe(false)
+  if (!both.ok) expect(both.message).toContain("more than one repository")
+  const named = await two().startBranch("main", "CentaurAI")
+  expect(named).toMatchObject({ ok: true, target: { workflow: "centaur.yml" } })
+  const unknown = await two().startBranch("main", "other")
+  expect(unknown.ok).toBe(false)
+  if (!unknown.ok) expect(unknown.message).toContain("not one of the repositories")
+  const missing = await two().startBranch("nope", "nuc")
+  expect(missing.ok).toBe(false)
+  if (!missing.ok) expect(missing.message).toContain("There is no branch")
 })

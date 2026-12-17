@@ -8,7 +8,7 @@ import { RepoNotAccessible, type RepoRef } from "../github/account.ts"
 import { findRepoCandidates, parseRepo, repoKey, type RepoCache } from "../server/repos.ts"
 import type { History } from "../server/history.ts"
 import { cardByIdentifier, type Card } from "../server/pickup.ts"
-import { dockmonUpdate, type Land } from "../server/land.ts"
+import { dockmonUpdate, parseLandRequest, validBranch, type Land, type LandResult } from "../server/land.ts"
 import type { Schedule, Store } from "../server/store.ts"
 import type { SlackPerson, Team } from "../server/team.ts"
 import type { SlackMessage } from "../hooks/threads.ts"
@@ -27,12 +27,14 @@ import {
   decodeOrigin,
   featureText,
   featureView,
+  landView,
   parseCardChoice,
   parsePermissionChoice,
   permissionAnswered,
   permissionPrompt,
   readBug,
   readFeature,
+  readLand,
   readSchedule,
   scheduleCron,
   scheduleView,
@@ -143,7 +145,7 @@ const help = (current: string) => [
   "• Pick a repository by adding `owner/repo` or a GitHub link to your message.",
   "• `@nucbot repo owner/repo`: set this channel's default repository (`repo -` clears it).",
   "• `@nucbot stop`: stop the work running in this thread.",
-  "• `@nucbot land`: in a card's thread, deploy the card's branch to land with the repository's workflow.",
+  "• `@nucbot land`: in a card's thread, deploy the card's branch to land with the repository's workflow. Anywhere, `@nucbot land <repo> <branch>` or `/land` deploys any branch.",
 ].join("\n")
 
 function stepLabel(step: ToolStep): string {
@@ -238,7 +240,7 @@ function contextChannel(id?: string): string | undefined {
   return id && /^[CG][A-Z0-9]+$/.test(id) ? id : undefined
 }
 
-export const SLASH_COMMANDS = ["standup", "summarize", "stale", "idle", "bug", "feature", "ask", "doc", "product-doc", "release-notes", "doc-update", "schedule"]
+export const SLASH_COMMANDS = ["standup", "summarize", "stale", "idle", "bug", "feature", "ask", "doc", "product-doc", "release-notes", "doc-update", "schedule", "land"]
 
 export class SlackBot {
   readonly app: App
@@ -280,6 +282,10 @@ export class SlackBot {
     for (const name of ["nucbot", ...SLASH_COMMANDS]) this.app.command(`/${name}`, async ({ command, ack, respond, context }) => {
       await ack()
       const typed = command.text.trim()
+      if (name === "land" && !typed) {
+        await this.openLandForm(command.trigger_id, { channel: command.channel_id })
+        return
+      }
       const input = name === "nucbot" ? typed : `${name} ${typed}`.trim()
       const shown = `/${name} ${typed}`.trim().replace(/`/g, "'")
       const posted = await this.client.chat
@@ -508,7 +514,8 @@ export class SlackBot {
     const scheduleCommand = msg.text.match(/^schedules?(?:\s+([\s\S]*))?$/i)
     if (scheduleCommand) return this.scheduleCommand(msg, (scheduleCommand[1] ?? "").trim())
 
-    if (/^land$/i.test(msg.text)) return this.landCommand(key, msg)
+    const landWords = msg.text.match(/^land(?:\s+([\s\S]+))?$/i)
+    if (landWords) return this.landCommand(key, msg, landWords[1])
 
     const parsed = await this.interpret(msg.text)
     if ("error" in parsed) return this.reply(msg, parsed.error)
@@ -592,19 +599,29 @@ export class SlackBot {
     await this.runInThread(key, msg, runner, client, thread.sessionID, agent, repo, command)
   }
 
-  private async landCommand(key: string, msg: Incoming) {
+  private async landCommand(key: string, msg: Incoming, args?: string) {
     const land = this.options.land
     if (!land?.enabled) return this.reply(msg, "Deploying to land is not set up on this server (`NUCBOT_LAND_WORKFLOWS`).")
-    const card = this.options.store.thread(key)?.card
-    if (!card) return this.reply(msg, "`land` works in a card's thread in the dev channel: it deploys that card's branch.")
-    const refused = this.refusal(msg.user, CODER)
-    if (refused) return this.reply(msg, refused)
-    const result = await land.start(card)
+    const usage = `Name the branch: \`land <branch>\` or \`land <repo> <branch>\`, with a repository of ${land.list().map((t) => `\`${t.repo.repo}\``).join(", ")}.`
+    let result: LandResult
+    if (args?.trim()) {
+      const request = parseLandRequest(args)
+      if (!request) return this.reply(msg, usage)
+      const refused = this.refusal(msg.user, CODER)
+      if (refused) return this.reply(msg, refused)
+      result = await land.startBranch(request.branch, request.repo)
+    } else {
+      const card = this.options.store.thread(key)?.card
+      if (!card) return this.reply(msg, `In a card's thread, \`land\` deploys the card's branch. ${usage}`)
+      const refused = this.refusal(msg.user, CODER)
+      if (refused) return this.reply(msg, refused)
+      result = await land.start(card)
+    }
     if (!result.ok) return this.reply(msg, `✘ ${result.message}`)
     const { target, branch, run } = result
     const who = /^[UW][A-Z0-9]+$/.test(msg.user) ? `<@${msg.user}>` : "Someone"
-    if (!run) return this.reply(msg, `:rocket: ${who} started \`${target.workflow}\` on \`${branch}\`, but I could not find its run yet: check GitHub Actions.`)
-    await this.reply(msg, `:rocket: ${who} started deploying \`${branch}\` to land: <${run.url}|workflow run>. I'll let you know when it is live.`)
+    if (!run) return this.reply(msg, `:rocket: ${who} started \`${target.workflow}\` on \`${target.repo.repo}:${branch}\`, but I could not find its run yet: check GitHub Actions.`)
+    await this.reply(msg, `:rocket: ${who} started deploying \`${target.repo.repo}:${branch}\` to land: <${run.url}|workflow run>. I'll let you know when it is live.`)
     const mention = /^[UW][A-Z0-9]+$/.test(msg.user) ? `<@${msg.user}> ` : ""
     void land
       .wait(target, branch, run)
@@ -1380,6 +1397,31 @@ export class SlackBot {
     this.submit(key, msg, () => this.handle(key, msg))
   }
 
+  private async openLandForm(trigger: string, origin: Origin) {
+    const land = this.options.land
+    const targets = land?.enabled ? land.list().map((t) => repoKey(t.repo)) : []
+    await this.client.views
+      .open({ trigger_id: trigger, view: landView(origin, targets) })
+      .catch((err: unknown) => console.warn(`Could not open the land form: ${err instanceof Error ? err.message : String(err)}`))
+  }
+
+  private async landFrom(user: string, team: string | undefined, origin: Origin, repo: string, branch: string) {
+    const intro = `:rocket: <@${user}> asked to deploy \`${repo}:${branch}\` to land.`
+    let where: { channel: string; threadTs: string } | undefined
+    if (origin.channel) {
+      const ts = await this.postMessage(origin.channel, undefined, intro).catch(() => undefined)
+      if (ts) where = { channel: origin.channel, threadTs: ts }
+    }
+    if (!where) {
+      const dm = await this.dmUser(user, intro)
+      if (dm) where = { channel: dm.channel, threadTs: dm.ts }
+    }
+    if (!where) return
+    const key = `${where.channel}:${where.threadTs}`
+    const msg: Incoming = { ...where, user, team, text: `land ${repo} ${branch}` }
+    this.submit(key, msg, () => this.landCommand(key, msg, `${repo} ${branch}`), false)
+  }
+
   private async scheduleFromForm(user: string, team: string | undefined, channel: string, cron: string, text: string, targets: string[]) {
     await this.client.conversations.join({ channel }).catch(() => {})
     const created = await this.createSchedule({ channel, team, cron, text, targets, createdBy: user }).catch((err: unknown) => ({
@@ -1489,6 +1531,18 @@ export class SlackBot {
     app.shortcut<GlobalShortcut>(SHORTCUT.schedule, async ({ ack, shortcut }) => {
       await ack()
       if (!outsider(shortcut.user, shortcut.team)) await open(shortcut.trigger_id, scheduleView())
+    })
+
+    app.shortcut<GlobalShortcut>(SHORTCUT.land, async ({ ack, shortcut }) => {
+      await ack()
+      if (!outsider(shortcut.user, shortcut.team)) await this.openLandForm(shortcut.trigger_id, {})
+    })
+
+    app.view(VIEW.land, async ({ ack, view, body }) => {
+      const input = readLand(view.state.values)
+      if (!validBranch(input.branch)) return ack({ response_action: "errors", errors: { branch: "That is not a branch name" } })
+      await ack()
+      void this.landFrom(body.user.id, body.team?.id, decodeOrigin(view.private_metadata), input.repo, input.branch)
     })
 
     app.shortcut<MessageShortcut>(SHORTCUT.summarize, async ({ ack, shortcut }) => {

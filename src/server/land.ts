@@ -31,6 +31,20 @@ export function cardBranches(refs: string[], card: string): string[] {
     .filter((b) => b.toLowerCase() === prefix || b.toLowerCase().startsWith(`${prefix}-`))
 }
 
+export function validBranch(branch: string): boolean {
+  return /^[\w][\w./-]{0,199}$/.test(branch) && !branch.includes("..") && !branch.endsWith("/") && !branch.endsWith(".lock")
+}
+
+export function parseLandRequest(text: string): { repo?: string; branch: string } | undefined {
+  const words = text.trim().split(/\s+/).filter(Boolean)
+  if (words.length === 1) {
+    const cut = words[0]!.lastIndexOf(":")
+    return cut > 0 ? { repo: words[0]!.slice(0, cut), branch: words[0]!.slice(cut + 1) } : { branch: words[0]! }
+  }
+  if (words.length === 2) return { repo: words[0]!, branch: words[1]! }
+  return undefined
+}
+
 export function touchesWorkflows(files: string[]): string[] {
   return files.filter((f) => f.startsWith(".github/"))
 }
@@ -53,6 +67,36 @@ export class Land {
     return this.targets.length > 0
   }
 
+  list(): LandTarget[] {
+    return [...this.targets]
+  }
+
+  target(name: string): LandTarget | undefined {
+    const wanted = name.toLowerCase().replace(/^https?:\/\/github\.com\//, "").replace(/\.git$/, "")
+    const exact = this.targets.find((t) => repoKey(t.repo).toLowerCase() === wanted)
+    if (exact) return exact
+    const named = this.targets.filter((t) => t.repo.repo.toLowerCase() === wanted)
+    return named.length === 1 ? named[0] : undefined
+  }
+
+  async startBranch(branch: string, repo?: string): Promise<LandResult> {
+    if (!validBranch(branch)) return { ok: false, message: `\`${branch.replace(/`/g, "'")}\` is not a branch name.` }
+    const names = () => this.targets.map((t) => `\`${t.repo.repo}\``).join(", ")
+    const picked = repo ? this.target(repo) : undefined
+    if (repo && !picked) return { ok: false, message: `\`${repo.replace(/`/g, "'")}\` is not one of the repositories I deploy to land: ${names()}.` }
+    const token = await this.token()
+    if (!token) return { ok: false, message: "NucBot has no GitHub login on the server." }
+    const found: LandTarget[] = []
+    for (const target of picked ? [picked] : this.targets) {
+      const exists = await this.api(token, "GET", `/repos/${repoKey(target.repo)}/branches/${encodeURIComponent(branch)}`)
+      if (exists) found.push(target)
+    }
+    if (!found.length) return { ok: false, message: `There is no branch \`${branch}\` in ${picked ? `\`${repoKey(picked.repo)}\`` : names()}.` }
+    if (found.length > 1)
+      return { ok: false, message: `\`${branch}\` is in more than one repository: ${found.map((t) => `\`${t.repo.repo}\``).join(", ")}. Name one, e.g. \`land ${found[0]!.repo.repo} ${branch}\`.` }
+    return this.deploy(token, found[0]!, branch)
+  }
+
   async start(card: string): Promise<LandResult> {
     const token = await this.token()
     if (!token) return { ok: false, message: "NucBot has no GitHub login on the server." }
@@ -65,6 +109,10 @@ export class Land {
     if (found.length > 1)
       return { ok: false, message: `${card} has more than one branch, so I don't know which to deploy: ${found.map((f) => `\`${repoKey(f.target.repo)}:${f.branch}\``).join(", ")}.` }
     const { target, branch } = found[0]!
+    return this.deploy(token, target, branch)
+  }
+
+  private async deploy(token: string, target: LandTarget, branch: string): Promise<LandResult> {
     const repo = repoKey(target.repo)
     const info = await this.api<{ default_branch: string }>(token, "GET", `/repos/${repo}`)
     if (!info) return { ok: false, message: `Could not read \`${repo}\` on GitHub.` }

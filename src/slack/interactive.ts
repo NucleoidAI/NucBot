@@ -16,6 +16,7 @@ export const SHORTCUT = {
   ask: "nucbot_ask_message",
   bug: "nucbot_bug",
   schedule: "nucbot_schedule",
+  land: "nucbot_land",
 } as const
 
 export const VIEW = {
@@ -23,6 +24,7 @@ export const VIEW = {
   feature: "nucbot_feature_view",
   ask: "nucbot_ask_view",
   schedule: "nucbot_schedule_view",
+  land: "nucbot_land_view",
 } as const
 
 export type Origin = { channel?: string; ts?: string; threadTs?: string; quote?: string }
@@ -261,6 +263,34 @@ export function scheduleView(): types.ModalView {
       element: { type: "multi_users_select", action_id: "value", placeholder: plain("Nobody") },
     },
   ])
+}
+
+export function landView(origin: Origin, repos: string[]): types.ModalView {
+  if (!repos.length)
+    return {
+      type: "modal",
+      title: plain("Deploy to land"),
+      close: plain("Close"),
+      blocks: [{ type: "section", text: { type: "mrkdwn", text: "Deploying to land is not set up on this server (`NUCBOT_LAND_WORKFLOWS`)." } }],
+    }
+  const options = repos.map((r) => ({ text: plain(r), value: r }))
+  return modal(VIEW.land, "Deploy to land", "Deploy", origin, [
+    {
+      type: "input",
+      block_id: "repo",
+      label: plain("Repository"),
+      element: { type: "static_select", action_id: "value", options, ...(options.length === 1 ? { initial_option: options[0] } : {}) },
+    },
+    textInput("branch", "Branch", { placeholder: "main, gre-32-dialog-colors, …" }),
+    {
+      type: "context",
+      elements: [{ type: "mrkdwn", text: "Runs the repository's deploy workflow on the branch with `environment: land`. Land is shared: the branch stays there until the next deploy." }],
+    },
+  ])
+}
+
+export function readLand(values: Values) {
+  return { repo: values.repo?.value?.selected_option?.value ?? "", branch: text(values, "branch") }
 }
 
 const text = (values: Values, block: string) => (values[block]?.value?.value ?? "").trim()

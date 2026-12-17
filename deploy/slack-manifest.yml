@@ -33,6 +33,10 @@ features:
       type: global
       callback_id: nucbot_schedule
       description: Pick a channel, days and a time for a NucBot message to run
+    - name: Deploy to land
+      type: global
+      callback_id: nucbot_land
+      description: Deploy any branch of a repository to the land environment
     - name: Save as bug
       type: message
       callback_id: nucbot_bug_message
@@ -101,6 +105,10 @@ features:
     - command: /schedule
       description: List, add or remove NucBot's scheduled messages
       usage_hint: "[add <when> <message> | remove <id>]"
+      should_escape: true
+    - command: /land
+      description: Deploy a branch to land with the repository's workflow
+      usage_hint: "[repo] branch"
       should_escape: true
 oauth_config:
   scopes:

@@ -13,5 +13,5 @@ test("every slash command NucBot answers is in the Slack manifest, and the other
 
 test("each slash command is a NucBot command or schedule", () => {
   const commands = readdirSync(path.join(root, "engine", "command")).map((f) => f.replace(/\.md$/, ""))
-  for (const name of SLASH_COMMANDS) expect(name === "schedule" || commands.includes(name)).toBe(true)
+  for (const name of SLASH_COMMANDS) expect(name === "schedule" || name === "land" || commands.includes(name)).toBe(true)
 })
