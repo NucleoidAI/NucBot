@@ -99,7 +99,7 @@ type SlashCommand = { name: string; arguments: string; agent?: string }
 type Parsed = { error: string } | { text: string; picked?: string; command?: SlashCommand }
 
 export const SLACK_AGENTS: Record<string, string> = {
-  manager: "nucbot-manager",
+  mentor: "nucbot-manager",
   coder: "nucbot-coder",
   docs: "nucbot-docs",
 }
@@ -110,9 +110,12 @@ const APPROVAL_MS = 20 * 60_000
 
 const CARD_COMMANDS = ["stale", "idle"]
 
+const AGENT_ALIASES: Record<string, string> = { manager: "nucbot-manager" }
+
 function agentFor(word: string): string | undefined {
   const name = word.toLowerCase().replace(/:$/, "")
   if (SLACK_AGENTS[name]) return SLACK_AGENTS[name]
+  if (AGENT_ALIASES[name]) return AGENT_ALIASES[name]
   return Object.values(SLACK_AGENTS).includes(name) ? name : undefined
 }
 
@@ -136,9 +139,9 @@ const TOOL_LABELS: Record<string, string> = {
 }
 
 const help = (current: string) => [
-  "*NucBot* works through agents: `manager` runs Linear and hands out work, `coder` changes code and opens pull requests, `docs` writes documents in Linear.",
+  "*NucBot* works through agents: `mentor` runs Linear and hands out work, `coder` changes code and opens pull requests, `docs` writes documents in Linear.",
   "• `@nucbot <message>`: this channel's default agent replies in a thread; keep writing in the thread to continue with the same agent.",
-  `• \`@nucbot coder <message>\`: talk to one agent directly (${agentList()}). The thread stays with that agent. The coder starts only from Linear: assign a card to NucBot and move it to In Progress (or ask the manager to), and it works in the card's thread in the dev channel, where you can talk to it.`,
+  `• \`@nucbot coder <message>\`: talk to one agent directly (${agentList()}). The thread stays with that agent. The coder starts only from Linear: assign a card to NucBot and move it to In Progress (or ask the mentor to), and it works in the card's thread in the dev channel, where you can talk to it.`,
   "• `@nucbot /<command> …` or `/nucbot <command> …`: run a command; `@nucbot commands` lists them. Most also have their own slash command, such as `/standup` or `/bug …`. A command can pick its own agent. Slack does not run slash commands in threads: there, write `@nucbot /standup`.",
   "• `@nucbot schedule add hafta içi 09:00 /standup`: run a message on a schedule here (`→ @person` sends it to people's DMs instead); `schedule` lists, `schedule rm 3` removes.",
   `• \`@nucbot agent coder\`: set this channel's default agent (\`agent -\` resets it, \`agent\` shows it). Now: \`${agentName(current)}\`.`,
@@ -530,7 +533,7 @@ export class SlackBot {
       if (!id)
         return this.reply(
           msg,
-          "The coder works only on a Linear card, in the card's thread in the dev channel. To start it, assign the card to NucBot and move it to In Progress, or ask the manager to.",
+          "The coder works only on a Linear card, in the card's thread in the dev channel. To start it, assign the card to NucBot and move it to In Progress, or ask the mentor to.",
         )
       const card = this.options.linearKey ? await cardByIdentifier(this.options.linearKey, id) : undefined
       if (!card) return this.reply(msg, `✘ Could not read ${id} from Linear.`)
@@ -1356,7 +1359,7 @@ export class SlackBot {
       await startIssue(key, id)
       return { done: `:robot_face: <@${user}> gave ${id} to NucBot. The coder picks it up within a minute in <#${this.options.coderChannel}>.` }
     }
-    const refused = this.refusal(user, SLACK_AGENTS.manager!)
+    const refused = this.refusal(user, SLACK_AGENTS.mentor!)
     if (refused) return { note: refused }
     if (verb === "assign") {
       const link = this.options.team?.links()[user]

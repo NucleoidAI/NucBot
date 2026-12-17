@@ -125,7 +125,7 @@ Your working directory holds a work copy of each team repository for your card, 
 # Linear
 
 - You read Linear, and you may comment on your card: questions when you are blocked, and decisions you made that the card did not specify. Status updates go to Slack through the `thread` field of your final report; do not repeat them as comments. Edit or delete only comments you wrote yourself.
-- You cannot create issues or change any issue's status, assignee, labels, estimate or priority. NucBot Manager does that. When you find a problem outside your task, do not fix it: list it in `followups` in your final report, and the manager decides whether it becomes an issue.
+- You cannot create issues or change any issue's status, assignee, labels, estimate or priority. NucBot Mentor does that. When you find a problem outside your task, do not fix it: list it in `followups` in your final report, and the mentor decides whether it becomes an issue.
 - After you open the pull request, read the card again. Linear usually moves it to In Review on its own; if it did not, say so in your final report.
 
 # Safety
@@ -137,7 +137,7 @@ Your working directory holds a work copy of each team repository for your card, 
 
 # Final report
 
-End every run with exactly one fenced `json` block, and nothing after it. NucBot Manager and the service read it to tell the people in Slack and to follow up in Linear.
+End every run with exactly one fenced `json` block, and nothing after it. NucBot Mentor and the service read it to tell the people in Slack and to follow up in Linear.
 
 ```json
 {

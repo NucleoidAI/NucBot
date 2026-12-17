@@ -75,14 +75,14 @@ In Slack NucBot works through three agents:
 
 | Agent     | File                             | What it does                                                          |
 | --------- | -------------------------------- | --------------------------------------------------------------------- |
-| `manager` | `engine/agent/nucbot-manager.md` | Linear: finds stuck cards and idle people, creates and updates issues |
+| `mentor`  | `engine/agent/nucbot-manager.md` | Linear: finds stuck cards and idle people, creates and updates issues |
 | `coder`   | `engine/agent/nucbot-coder.md`   | Changes code for a Linear card, pushes its branch, opens the PR       |
 | `docs`    | `engine/agent/nucbot-docs.md`    | Writes technical and product documents in Linear                      |
 
 | Message                                         | What it does                                                                                              |
 | ----------------------------------------------- | --------------------------------------------------------------------------------------------------------- |
 | `@nucbot <message>`                             | The channel's default agent answers; the thread stays with that agent                                     |
-| `@nucbot coder <message>`                       | Talk to one agent directly (`manager`, `coder`, `docs`); the thread stays with it                         |
+| `@nucbot coder <message>`                       | Talk to one agent directly (`mentor`, `coder`, `docs`); the thread stays with it                         |
 | `@nucbot agent coder`                           | Set the channel's default agent (`agent -` resets it, `agent` shows it); anyone can                       |
 | `@nucbot /stale`                                | Run a command from `engine/command/`; a command can pick its own agent                                    |
 | `/nucbot stale`, `/nucbot docs …`              | The same from Slack's slash command, in DMs too; it starts a new thread with the answer                   |
@@ -100,13 +100,13 @@ In Slack NucBot works through three agents:
 | `@nucbot stop`                                  | Stop the work running in the thread                                                                       |
 | `@nucbot help`                                  | Help                                                                                                      |
 
-Without a channel setting the default agent is `manager` (`NUCBOT_SLACK_AGENT` changes it). The `nucbot` agent is for the terminal only.
+Without a channel setting the default agent is `mentor` (`NUCBOT_SLACK_AGENT` changes it). `mentor` was called `manager` before, and `@nucbot manager …` still reaches it; its files and settings keep the id `nucbot-manager`. The `nucbot` agent is for the terminal only.
 
 Schedules run any message or command at set times: `hafta içi 09:00`, `her gün 18:30`, `pazartesi, perşembe 14:00`, `hafta sonu 10:00`, `her saat`, or a cron expression in quotes (`"0 9 * * 1-5"`), in `NUCBOT_TZ` (default `Europe/Istanbul`). When it runs, NucBot posts the message and answers in its thread, with the agent and repository resolved when the schedule was added. A schedule may run at most every 15 minutes, and the `coder` cannot be scheduled. Anyone can add schedules, and remove them in the channel they run in. Runs missed while the service is down are skipped.
 
-`coder` starts only from Linear and talks only in its own thread. When a card is assigned to NucBot and in progress (see below), the coder works on it in the card's thread in `NUCBOT_CODER_CHANNEL`, and people talk to it there: every message in that thread goes to the coder unless it names another agent. Asked anywhere else, `coder` answers how to start it instead. `manager` and `docs` can be talked to anywhere. For a card the coder works in `$NUCBOT_DATA_DIR/cards/<card>`, one set of work copies per card. In those copies it creates the card's branch, commits, pushes the branch and opens the pull requests with `gh`, as NucBot's GitHub account. Copies unused for 14 days are removed.
+`coder` starts only from Linear and talks only in its own thread. When a card is assigned to NucBot and in progress (see below), the coder works on it in the card's thread in `NUCBOT_CODER_CHANNEL`, and people talk to it there: every message in that thread goes to the coder unless it names another agent. Asked anywhere else, `coder` answers how to start it instead. `mentor` and `docs` can be talked to anywhere. For a card the coder works in `$NUCBOT_DATA_DIR/cards/<card>`, one set of work copies per card. In those copies it creates the card's branch, commits, pushes the branch and opens the pull requests with `gh`, as NucBot's GitHub account. Copies unused for 14 days are removed.
 
-When a Linear card is assigned to NucBot and in an In Progress status (Linear type `started`), the service starts the coder on it within a minute in the card's thread in `NUCBOT_CODER_CHANNEL` (the team's dev channel): the thread of the card's message there, or a new message when there is none. `manager` hands work over this way: asking it to fix a card assigns the card to NucBot, moves it to In Progress and, when the conversation named the repository, writes `Repository: owner/repo` into the card. The card's work copies hold each team repository: those in `NUCBOT_CODER_REPOS`, or else every repository NucBot has cloned, plus any the card names. The coder decides from the card which ones to change and opens one pull request per repository, with the same branch name. A card starts the coder once each time it enters this state: to run it again, move the card out of In Progress and back. The first check after an upgrade starts only cards that went in progress in the last 24 hours. What has started is kept in `$NUCBOT_DATA_DIR/pickup.json`. Without `NUCBOT_CODER_CHANNEL` this is off, and the coder does not start at all.
+When a Linear card is assigned to NucBot and in an In Progress status (Linear type `started`), the service starts the coder on it within a minute in the card's thread in `NUCBOT_CODER_CHANNEL` (the team's dev channel): the thread of the card's message there, or a new message when there is none. `mentor` hands work over this way: asking it to fix a card assigns the card to NucBot, moves it to In Progress and, when the conversation named the repository, writes `Repository: owner/repo` into the card. The card's work copies hold each team repository: those in `NUCBOT_CODER_REPOS`, or else every repository NucBot has cloned, plus any the card names. The coder decides from the card which ones to change and opens one pull request per repository, with the same branch name. A card starts the coder once each time it enters this state: to run it again, move the card out of In Progress and back. The first check after an upgrade starts only cards that went in progress in the last 24 hours. What has started is kept in `$NUCBOT_DATA_DIR/pickup.json`. Without `NUCBOT_CODER_CHANNEL` this is off, and the coder does not start at all.
 
 In a card's thread, `@nucbot land` deploys the card's branch to the land environment: NucBot finds the card's branch (`gre-123-…`) in the repositories of `NUCBOT_LAND_WORKFLOWS` and runs that repository's workflow on it with `environment: land`, then writes the run's link and its result in the thread. It refuses a branch that changes anything under `.github/`, because the workflow would run that branch's version with the repository's secrets, and a card with more than one branch. When the workflow succeeds and the target names its Docker image, NucBot waits for DockMon's "Container Update" message about that image in any channel it is in (invite it to the channel DockMon posts to), then tells the person who asked, in the thread, whether the branch is live on land; after 30 minutes without one it says so. Land is shared: the branch replaces what is there until the next deploy from `main`. Anyone who may use the coder may run it.
 
@@ -142,7 +142,7 @@ An edited agent is marked "Edited on this server". "Compare with repository" sho
 
 The Team tab links each Slack person to their Linear user and sets who may use which agent.
 
-- **Slack and Linear**: NucBot suggests links by email (this needs the `users:read.email` scope), then by name; link them one by one or all at once. Each run tells the agent who is asking and which Linear user that is, so "assign it to me" works, and gives it the list of linked people so the manager can mention the right person in Slack.
+- **Slack and Linear**: NucBot suggests links by email (this needs the `users:read.email` scope), then by name; link them one by one or all at once. Each run tells the agent who is asking and which Linear user that is, so "assign it to me" works, and gives it the list of linked people so the mentor can mention the right person in Slack.
 - **Who can use which agent**: each agent is open to everyone in the workspace or only to the people ticked. The check happens in Slack when a message arrives: someone who may not use an agent gets a reply that says so and names the agents they can use. Schedules added in the admin UI are not limited; schedules added in Slack need access to their agent.
 
 Both are kept in `$NUCBOT_DATA_DIR/team.json`, readable by the service only.
@@ -153,7 +153,7 @@ A hook posts to Slack when something happens on GitHub or Linear, for example "w
 
 - **When**: on GitHub, a pull request is opened, merged or closed, a review is requested, it is approved or changes are asked for, or its checks fail or pass. On Linear, an issue is created, changes status, is assigned or gets a comment. Timed: a pull request has waited N hours for a review, an issue has sat in a status for N days, or a card in progress has gone quiet: no change or comment in Linear, no message in its thread and no commit or pull request update for N working hours, with Saturdays and Sundays (in `NUCBOT_TZ`) not counted and nothing posted on them. Cards assigned to NucBot are left out; after a nudge, the card is nudged again only after another N quiet working hours. Filters narrow them down by repository, Linear team or status.
 - **Where**: the issue's Slack thread, or a channel. An issue's thread is the thread under the message Linear's Slack integration posts about it (for example in `#dev` when it moves to In Progress); failing that, the last thread that mentioned it. NucBot learns these from the channels it is in, so invite it to the channel Linear posts in; when a hook needs a thread it has not seen, it looks back 30 days in the hook's fallback channel. A pull request finds its issue from its branch name (`gre-123-…`), title or description. With no thread, the hook posts in its fallback channel, or skips if it has none.
-- **What**: a fixed message with fields such as `{pr.link}`, `{issue.link}` or `{issue.assignee}` (shown as a Slack mention for people linked on the Team page), or a prompt for the manager or docs agent, which gets the details of the event and answers in the thread like a normal run.
+- **What**: a fixed message with fields such as `{pr.link}`, `{issue.link}` or `{issue.assignee}` (shown as a Slack mention for people linked on the Team page), or a prompt for the mentor or docs agent, which gets the details of the event and answers in the thread like a normal run.
 
 When a pull request that is not a draft opens for a card, NucBot moves the card to In Review, unless it is already there, further along the board, done or canceled.
 
@@ -192,7 +192,7 @@ Without a GitHub login only public repositories can be read. With `NUCBOT_GITHUB
 - Repositories are cloned by the service with the GitHub account's token passed in git's environment; the token is never stored in the clone, and the agent user cannot read `gh`'s login (`deploy/install.sh` checks this). Clones are owned by root, so the agent can read but not write them.
 - Repository settings (`opencode.json`, `.opencode/`) and machine-wide skills are ignored, so a repository cannot change the agent's permissions.
 - `coder` runs in a second agent server, as the same agent user, with the GitHub account's token in its environment (`GH_TOKEN`, used by `gh` and by git through `gh auth git-credential`). The other agents never get the token. Its rules let it push only branches named `gre-…` and use only `gh pr create/view/list/checks/diff/edit` and reading pull request comments; it cannot merge, approve, force-push or delete branches. A card's text could still try to talk it into misusing the token, so give NucBot's GitHub account access only to the repositories it should change, and protect their default branch (no direct pushes, approval required to merge). Without a GitHub login the coder does not start.
-- Slack uses the `manager`, `coder` and `docs` agents. Nobody approves steps in Slack, so each agent's file lists exactly what it may do, and any step it would ask for is rejected.
+- Slack uses the `mentor`, `coder` and `docs` agents. Nobody approves steps in Slack, so each agent's file lists exactly what it may do, and any step it would ask for is rejected.
 
 Anyone in the Slack workspace can ask about any repository NucBot's GitHub account can read within the allowed owners. Users from other organizations in shared (Slack Connect) channels are ignored. OpenCode Go has monthly, weekly and 5-hour usage limits; with OpenRouter or Zen, set a spending limit on the key or the workspace. The cost on the admin page is computed at each model's list price, so with Go it shows how much of the allowance a run used rather than what was charged.
 
@@ -213,7 +213,7 @@ nucbot "summarize what is left in this cycle for the Web team"
 @nucbot open an issue in Web for the race in src/cache.ts and assign it to me
 ```
 
-| Linear action                   | Terminal (`nucbot`) | `manager` | `coder`           | `docs`  |
+| Linear action                   | Terminal (`nucbot`) | `mentor` | `coder`           | `docs`  |
 | ------------------------------- | ------------------- | --------- | ----------------- | ------- |
 | Read issues, comments, projects | allowed             | allowed   | allowed           | allowed |
 | Create or update issues         | asks for approval   | allowed   | denied            | denied  |
@@ -254,9 +254,9 @@ GRANOLA_FOLDERS=Standups, Customer calls
 @nucbot /summarize this month, only the Centaur project, in English
 ```
 
-`/summarize` (manager) sums up what happened since the last `/summarize` in the same channel or DM, or the last 7 days the first time: issues done, in review, started, new and stuck in Linear, and the decisions and action items of the meetings in that period. Anything written after it changes the period, scope or format. The service tells the agent when the command last ran there, from the run history; this works for every command. Schedule it to get it every week: `@nucbot schedule add friday 17:00 /summarize`.
+`/summarize` (mentor) sums up what happened since the last `/summarize` in the same channel or DM, or the last 7 days the first time: issues done, in review, started, new and stuck in Linear, and the decisions and action items of the meetings in that period. Anything written after it changes the period, scope or format. The service tells the agent when the command last ran there, from the run history; this works for every command. Schedule it to get it every week: `@nucbot schedule add friday 17:00 /summarize`.
 
-| Granola action                | Terminal (`nucbot`) | `manager` | `coder` | `docs`  |
+| Granola action                | Terminal (`nucbot`) | `mentor` | `coder` | `docs`  |
 | ----------------------------- | ------------------- | --------- | ------- | ------- |
 | List folders, search meetings | denied              | allowed   | denied  | allowed |
 | Read meeting summaries        | denied              | allowed   | denied  | allowed |
@@ -265,9 +265,9 @@ The rules live in the `granola_*` entries of each file in `engine/agent/` and on
 
 ## Slack
 
-The manager can read Slack: list the channels NucBot can see, read a channel's recent messages and read a thread, by link or timestamp. It cannot read direct messages and posts only its reply. Reading a public channel NucBot is not in joins it first, which needs the `channels:join` scope (in `deploy/slack-manifest.yml`; reinstall the Slack app after adding it); a private channel needs someone to invite NucBot. Anyone who talks to the manager can ask it about any channel NucBot can see; it is told not to repeat a private channel's messages to someone outside it.
+The mentor can read Slack: list the channels NucBot can see, read a channel's recent messages and read a thread, by link or timestamp. It cannot read direct messages and posts only its reply. Reading a public channel NucBot is not in joins it first, which needs the `channels:join` scope (in `deploy/slack-manifest.yml`; reinstall the Slack app after adding it); a private channel needs someone to invite NucBot. Anyone who talks to the mentor can ask it about any channel NucBot can see; it is told not to repeat a private channel's messages to someone outside it.
 
-The service serves these tools on `127.0.0.1` with a token made at each start, like Granola. The rules live in the `slack_*` entries of each file in `engine/agent/` and on the Slack panel of each agent in the admin UI; only `manager` allows them, and an agent with no `slack_*` entry is denied.
+The service serves these tools on `127.0.0.1` with a token made at each start, like Granola. The rules live in the `slack_*` entries of each file in `engine/agent/` and on the Slack panel of each agent in the admin UI; only `mentor` allows them, and an agent with no `slack_*` entry is denied.
 
 ## Sync: GitHub → GitLab
 
