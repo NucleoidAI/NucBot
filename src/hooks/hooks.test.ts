@@ -296,3 +296,37 @@ test("an agent hook for a card with no thread names the card and keeps the threa
   expect(runs[1]).toMatchObject({ channel: "C0DEV", threadTs: "500.1" })
   expect(runs[1]!.text).toContain("You are in the card's Slack thread.")
 })
+
+test("a card's thread older than a month is found by searching back to when the card was made", async () => {
+  const dir = mkdtempSync(path.join(os.tmpdir(), "hooks-old-"))
+  const realFetch = globalThis.fetch
+  const created = Date.now() - 50 * 24 * 60 * 60_000
+  globalThis.fetch = (async () =>
+    new Response(JSON.stringify({ data: { issue: { id: "i1", identifier: "GRE-113", title: "Review docs", url: "https://linear.app/acme/issue/GRE-113", createdAt: new Date(created).toISOString(), updatedAt: new Date().toISOString() } } }), {
+      status: 200,
+    })) as unknown as typeof fetch
+  const asked: { oldest: number; pages?: number }[] = []
+  const runs: { threadTs?: string }[] = []
+  const bot: HookBot = {
+    postMessage: async () => undefined,
+    runHookAgent: async (_channel, threadTs) => {
+      runs.push({ threadTs })
+      return threadTs
+    },
+    channelHistory: async (_channel, oldest, pages) => {
+      asked.push({ oldest, pages })
+      const root = { ts: String(created / 1000 + 60), bot_id: "B1", bot_profile: { name: "Linear" }, text: "<https://linear.app/acme/issue/GRE-113/review|GRE-113>" }
+      return Number(root.ts) * 1000 >= oldest ? [root] : []
+    },
+  }
+  try {
+    const hooks = new Hooks({ file: path.join(dir, "hooks.json"), bot, github: new GitHubAccount({}), team: new Team(path.join(dir, "team.json")), agents: AGENTS, env: { LINEAR_API_KEY: "k" } })
+    await hooks.create(input({ name: "Quiet", event: "issue.status", action: { kind: "agent", agent: "nucbot-manager", text: "Nudge." } }))
+    await hooks.dispatch([{ type: "issue.status", key: "q", at: Date.now(), summary: "GRE-113 is quiet", issueId: "GRE-113", status: "In Progress", vars: { "issue.id": "GRE-113" } }])
+    expect(asked[0]!.oldest).toBeLessThanOrEqual(created - 24 * 60 * 60_000)
+    expect(asked[0]!.pages).toBeGreaterThan(5)
+    expect(runs).toEqual([{ threadTs: String(created / 1000 + 60) }])
+  } finally {
+    globalThis.fetch = realFetch
+  }
+})

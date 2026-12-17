@@ -15,7 +15,7 @@ import { noteSaid, observe, prune, pruneSaid, stalledEvent, stalledKey, type Sai
 export type HookBot = {
   postMessage(channel: string, threadTs: string | undefined, text: string): Promise<string | undefined>
   runHookAgent(channel: string, threadTs: string | undefined, agent: string, text: string, title: string): Promise<string | undefined>
-  channelHistory(channel: string, oldest: number): Promise<SlackMessage[]>
+  channelHistory(channel: string, oldest: number, pages?: number): Promise<SlackMessage[]>
   customEmoji?(fresh?: boolean): Promise<CustomEmoji | undefined>
 }
 
@@ -62,6 +62,10 @@ const OVERLAP_MS = 2 * 60_000
 const MAX_CATCH_UP_MS = 6 * 60 * 60_000
 const FIRED_TTL_MS = 30 * 24 * 60 * 60_000
 const SEARCH_TTL_MS = 10 * 60_000
+const DAY_MS = 24 * 60 * 60_000
+const SEARCH_MIN_DAYS = 30
+const SEARCH_MAX_DAYS = 365
+const SEARCH_PAGES = 25
 const REVIEW_STATE = "In Review"
 const QUIET_STATE = "In Progress"
 
@@ -97,7 +101,7 @@ export class Hooks {
   private teamKeys = new Set<string>()
   private owners?: string[]
   private searched = new Map<string, number>()
-  private issueCache = new Map<string, { at: number; vars?: Record<string, string>; team?: string; assignee?: string; closed?: boolean }>()
+  private issueCache = new Map<string, { at: number; vars?: Record<string, string>; team?: string; assignee?: string; closed?: boolean; createdAt?: number }>()
   readonly status: { github: SourceStatus; linear: SourceStatus } = { github: { enabled: false }, linear: { enabled: false } }
 
   constructor(private readonly options: HooksOptions) {
@@ -493,7 +497,8 @@ export class Hooks {
       const key = this.env.LINEAR_API_KEY
       const issue = key ? await issueByIdentifier(key, id) : undefined
       const closed = issue?.state?.type === "completed" || issue?.state?.type === "canceled"
-      cached = { at: Date.now(), vars: issue ? issueVars(issue) : undefined, team: issue?.team?.key, assignee: issue?.assignee?.id, closed }
+      const createdAt = issue ? Date.parse(issue.createdAt) : NaN
+      cached = { at: Date.now(), vars: issue ? issueVars(issue) : undefined, team: issue?.team?.key, assignee: issue?.assignee?.id, closed, createdAt: Number.isFinite(createdAt) ? createdAt : undefined }
       this.issueCache.set(id, cached)
     }
     return cached
@@ -521,7 +526,10 @@ export class Hooks {
     const key = `${channel}|${id}`
     if (Date.now() - (this.searched.get(key) ?? 0) < SEARCH_TTL_MS) return undefined
     this.searched.set(key, Date.now())
-    const messages = await this.options.bot.channelHistory(channel, Date.now() - 30 * 24 * 60 * 60_000).catch(() => [] as SlackMessage[])
+    const now = Date.now()
+    const created = (await this.issueInfo(id).catch(() => undefined))?.createdAt
+    const oldest = Math.max(now - SEARCH_MAX_DAYS * DAY_MS, Math.min(now - SEARCH_MIN_DAYS * DAY_MS, (created ?? now) - DAY_MS))
+    const messages = await this.options.bot.channelHistory(channel, oldest, SEARCH_PAGES).catch(() => [] as SlackMessage[])
     for (const message of messages.reverse()) observe(this.state.threads, channel, message, this.teamKeys)
     return this.state.threads[id]
   }

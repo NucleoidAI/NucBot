@@ -965,10 +965,10 @@ export class SlackBot {
     return { named, all }
   }
 
-  async channelHistory(channel: string, oldest: number): Promise<SlackMessage[]> {
+  async channelHistory(channel: string, oldest: number, pages = 5): Promise<SlackMessage[]> {
     const out: SlackMessage[] = []
     let cursor: string | undefined
-    for (let page = 0; page < 5; page++) {
+    for (let page = 0; page < pages; page++) {
       const res = await this.client.conversations.history({ channel, oldest: String(oldest / 1000), limit: 200, cursor })
       out.push(...((res.messages ?? []) as SlackMessage[]))
       cursor = res.response_metadata?.next_cursor || undefined
