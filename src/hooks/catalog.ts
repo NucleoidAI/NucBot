@@ -161,7 +161,7 @@ export const EVENTS: EventInfo[] = [
     timed: true,
     filters: ["team", "status", "days"],
     vars: [...ISSUE_VARS, "waiting"],
-    template: ":nucbot-concerned: {issue.link} has been in {issue.status} for {waiting} with no activity. {issue.assignee}, is it still moving?",
+    template: ":nucbot-concerned: {issue.link} has been {issue.status} for {waiting}. {issue.assignee}, what is next?",
   },
   {
     type: "thread.stalled",
@@ -171,7 +171,7 @@ export const EVENTS: EventInfo[] = [
     timed: true,
     filters: ["team", "hours"],
     vars: [...ISSUE_VARS, "author", "message", "waiting"],
-    template: ":nucbot-attention-alert: Nothing has moved on {issue.id}'s branch or pull request in the {waiting} since the last message here. {issue.assignee}, is this still on your list?",
+    template: ":nucbot-attention-alert: No branch or PR activity on {issue.id} for {waiting}. {issue.assignee}, is it still on your list?",
   },
   {
     type: "card.quiet",
@@ -181,7 +181,7 @@ export const EVENTS: EventInfo[] = [
     timed: true,
     filters: ["team", "status", "hours"],
     vars: [...ISSUE_VARS, "waiting", "last", "thread"],
-    template: ":nucbot-concerned: {issue.link} has had no updates for {waiting} of working time. {issue.assignee}, how is it going?",
+    template: ":nucbot-concerned: {issue.link}: no updates for {waiting} of working time. {issue.assignee}, what is next?",
   },
 ]
 

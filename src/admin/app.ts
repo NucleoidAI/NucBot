@@ -1858,7 +1858,7 @@ function hookRecipes(data: HooksData): [string, Partial<Hook>][] {
     ["Checks failed → issue thread", { event: "ci.failed", action: { kind: "template", text: ":nucbot-this-is-fine: Checks failed on {pr.link}. {issue.assignee}, can you take a look?", agent: "" } }],
     ["Pull request merged → issue thread", { event: "pr.merged", action: { kind: "template", text: ":nucbot-heart-merge: {actor} merged {pr.link}.", agent: "" } }],
     ["Waiting a day for review → channel", { event: "pr.waiting", target: { kind: "channel", channel: data.channels[0]?.id ?? "" }, action: { kind: "template", text: ":nucbot-loading-think: {pr.link} has waited {waiting} for a review.", agent: "" } }],
-    ["Thread quiet on GitHub → nudge", { event: "thread.stalled", action: { kind: "template", text: ":nucbot-attention-alert: Nothing has moved on {issue.id}'s branch or pull request in the {waiting} since the last message here. {issue.assignee}, is this still on your list?", agent: "" } }],
+    ["Thread quiet on GitHub → nudge", { event: "thread.stalled", action: { kind: "template", text: ":nucbot-attention-alert: No branch or PR activity on {issue.id} for {waiting}. {issue.assignee}, is it still on your list?", agent: "" } }],
   ]
 }
 

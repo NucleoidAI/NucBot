@@ -7,11 +7,11 @@ Write a standup summary from Linear. Scope: $ARGUMENTS (the whole team when empt
 
 The period is the last working day: since this time on the previous working day, and since Friday on a Monday.
 
-For each person in scope, in Slack markdown:
+For each person in scope, in Slack markdown, use their name with a fitting emoji and these bullets:
 
-- **Done**: cards that moved to Done.
-- **In Review**: cards that moved to In Review, with their pull requests when linked.
-- **In progress**: cards in In Progress, with how many working days each has been there.
-- **Stuck or blocked**: cards that are stuck by your rules, or that a comment says are blocked.
+- **Done**: one bullet per card that moved to Done.
+- **In Review**: one bullet per card that moved to In Review, with its pull request when linked.
+- **In progress**: one bullet per card in In Progress, with its working days in that state.
+- **Stuck or blocked**: one bullet per card stuck by your rules or blocked in a comment, with the next step.
 
-Link every card by its identifier. Skip empty parts, and skip people with nothing in any part. Keep it short enough to read in a minute. Write nothing to Linear.
+Keep every card to one short line and link its identifier. Skip empty parts and people with no activity. Use NucBot custom emojis where they fit. Keep the whole reply readable in a minute. Write nothing to Linear.

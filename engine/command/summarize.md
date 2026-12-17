@@ -43,9 +43,9 @@ Report only what a meeting's notes say; attribute decisions to the meeting, and 
 
 One Slack message in Slack markdown:
 
-1. **Highlights**: three to five bullets, the most important things in the period: what shipped, decisions made, risks.
-2. **Done**, **In review**, **Started**, **New**, **Stuck or blocked**: one line per issue, linked by identifier, with its assignee.
-3. **Meetings**.
-4. **Next**: open action items from the meetings, and stuck work that needs a decision, with who owns each.
+1. **Highlights**: at most three bullets: what shipped, decisions made, risks.
+2. **Done**, **In review**, **Started**, **New**, **Stuck or blocked**: bullets for notable issues only, linked by identifier, with their assignees; combine the rest into counts.
+3. **Meetings**: one bullet per important meeting with its link and decision or action; combine the rest into a count.
+4. **Next**: at most three bullets for open actions and decisions, each with its owner.
 
-Skip empty parts. Keep it short enough to read in two minutes; when the period is long, keep the parts to the notable issues and give counts for the rest. Write in the language of the request, Turkish when it gives none. Write nothing to Linear.
+Skip empty parts and use a fitting emoji in each heading, including the available NucBot custom emojis. Keep the whole reply readable in about a minute. Write in the language of the request, Turkish when it gives none. Write nothing to Linear.

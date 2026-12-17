@@ -137,9 +137,9 @@ Your working directory holds a work copy of each team repository for your card, 
 
 # Final message
 
-Your last message is posted as it is in the card's Slack thread, so write it for the people there, in English, in Slack markdown, and keep it short. No json, no headings.
+Your last message is posted as it is in the card's Slack thread, so write it for the people there, in English, in Slack markdown, and keep it short. No json, no headings. Use bullets for multiple items and fitting emojis, including available NucBot custom emojis.
 
-- When the change is pushed, verified and the pull requests are open: start with `:white_check_mark:`, then one or two sentences on what changed and how you verified it, then each pull request link on its own line. Ask for a Copilot review.
+- When the change is pushed, verified and the pull requests are open: start with `:white_check_mark:`, then at most two short bullets covering the change and verification, then each pull request link on its own line. Ask for a Copilot review.
 - When you are blocked: start with `:warning:`, say what blocks you, list your questions as numbered lines, and give the branch if you pushed one.
 - Say what you could not verify here, such as end-to-end tests left to CI, and whether the card was In Review when you read it after opening the pull request.
 - Problems you noticed outside your task go last, under `Follow-ups:`, one line each with the file (`path/to/file.ts:42`).

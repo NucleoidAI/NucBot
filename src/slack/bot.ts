@@ -132,6 +132,21 @@ function agentName(agent: string): string {
 
 const agentList = () => Object.keys(SLACK_AGENTS).map((n) => `\`${n}\``).join(", ")
 
+export function slackReplyContext(custom?: Record<string, string>): string {
+  const own = Object.keys(custom ?? {})
+    .filter((name) => name.toLowerCase().includes("nucbot"))
+    .sort()
+  return [
+    "# Slack messages",
+    "Make every human-readable Slack message, including messages inside a report, easy to scan:",
+    "• Lead with the answer or outcome. Use the fewest words that fully answer; no preamble, repeated request, process narration or closing summary.",
+    "• Keep paragraphs to one or two short sentences. Use `•` bullets whenever you list multiple items, with one fact per bullet.",
+    "• Add one or two fitting emojis to each standalone message or section. Prefer NucBot's own custom emojis where they fit, and never invent custom emoji names.",
+    "• Keep the requester's language and required links, identifiers, code and structured output. Do not cut content explicitly requested for a Linear card or document.",
+    own.length ? `Available NucBot custom emojis: ${own.map((name) => `:${name}:`).join(" ")}.` : "No NucBot custom emoji list is available; use standard Slack emojis.",
+  ].join("\n")
+}
+
 const TOOL_LABELS: Record<string, string> = {
   read: "Reading",
   grep: "Searching",
@@ -146,16 +161,14 @@ const TOOL_LABELS: Record<string, string> = {
 }
 
 const help = (current: string) => [
-  "*NucBot* works through agents: `mentor` runs Linear and hands out work, `coder` changes code and opens pull requests, `docs` writes documents in Linear.",
-  "• `@nucbot <message>`: this channel's default agent replies in a thread; keep writing in the thread to continue with the same agent.",
-  `• \`@nucbot coder <message>\`: talk to one agent directly (${agentList()}). The thread stays with that agent. The coder starts only from Linear: assign a card to NucBot and move it to In Progress (or ask the mentor to), and it works in the card's thread in the dev channel, where you can talk to it.`,
-  "• `@nucbot /<command> …` or `/nucbot <command> …`: run a command; `@nucbot commands` lists them. Most also have their own slash command, such as `/standup` or `/bug …`. A command can pick its own agent. Slack does not run slash commands in threads: there, write `@nucbot /standup`.",
-  "• `@nucbot schedule add hafta içi 09:00 /standup`: run a message on a schedule here (`→ @person` sends it to people's DMs instead); `schedule` lists, `schedule rm 3` removes.",
-  `• \`@nucbot agent coder\`: set this channel's default agent (\`agent -\` resets it, \`agent\` shows it). Now: \`${agentName(current)}\`.`,
-  "• Pick a repository by adding `owner/repo` or a GitHub link to your message.",
-  "• `@nucbot repo owner/repo`: set this channel's default repository (`repo -` clears it).",
-  "• `@nucbot stop`: stop the work running in this thread.",
-  "• `@nucbot land`: in a card's thread, deploy the card's branch to land with the repository's workflow. Anywhere, `@nucbot land <repo> <branch>` or `/land` deploys any branch.",
+  `:wave: *NucBot* · default agent: \`${agentName(current)}\``,
+  "• `@nucbot <message>`: ask here; keep writing in the thread to continue.",
+  `• Agents: \`mentor\` for Linear, \`coder\` for code and PRs, \`docs\` for documents. Pick one with \`@nucbot coder …\` (${agentList()}); coder works only in a card's dev-channel thread.`,
+  "• Commands: `@nucbot /<command>` or `/nucbot <command>`; `@nucbot commands` lists them. In a thread, use `@nucbot /<command>`.",
+  "• Settings: `agent coder` or `repo owner/repo`; `agent`/`repo` shows the setting and `-` resets it. You can also name `owner/repo` in a message.",
+  "• Schedules: `schedule add <when> <message>`; `schedule` lists and `schedule rm <id>` removes. Add `→ @person` to send DMs.",
+  "• Deploy: `land <branch>` or `land <repo> <branch>`; in a card thread, `land` uses the card's branch.",
+  "• `stop`: stop this thread's run.",
 ].join("\n")
 
 function stepLabel(step: ToolStep): string {
@@ -184,10 +197,6 @@ function elapsed(seconds: number): string {
   return m % 60 ? `${Math.floor(m / 60)}h ${m % 60}m` : `${Math.floor(m / 60)}h`
 }
 
-function price(cost: number): string {
-  return cost < 0.01 ? "<$0.01" : `$${cost.toFixed(2)}`
-}
-
 function footnote(text: string): { text: string; blocks: types.KnownBlock[] } {
   return { text, blocks: [{ type: "context", elements: [{ type: "mrkdwn", text }] }] }
 }
@@ -203,9 +212,6 @@ function summarize(result: TurnResult, steps: number, agent: string, repo?: stri
     repo ? `\`${repo}\`` : "",
     elapsed(result.seconds),
     steps ? `${steps} ${steps === 1 ? "step" : "steps"}` : "",
-    result.tokens.input ? `${Math.round(result.tokens.input / 1000)}k tokens` : "",
-    result.cost > 0 ? price(result.cost) : "",
-    result.modelID ?? "",
   ]
   return footnote(`${icon}  ${parts.filter(Boolean).join("  ·  ")}`)
 }
@@ -713,7 +719,7 @@ export class SlackBot {
     if (!all.length)
       return this.reply(
         msg,
-        `I don't know which repository ${cardLink(card)} is in. Add \`Repository: owner/repo\` to the card's description, then move the card out of In Progress and back.`,
+        `:warning: ${cardLink(card)} has no repository. Add \`Repository: owner/repo\` to its description, then move it out of In Progress and back.`,
       )
     const repos = all.map(repoKey)
     this.cardUrls.set(card.identifier, card.url)
@@ -954,7 +960,7 @@ export class SlackBot {
     const home = await this.cardHome(card)
     if (!home) throw new Error("NUCBOT_CODER_CHANNEL is not set")
     const key = `${home.channel}:${home.threadTs}`
-    await this.postMessage(home.channel, home.threadTs, `:hammer_and_wrench: ${cardLink(card)} is assigned to NucBot and in progress: the coder is starting on it. Write here to talk to it.`)
+    await this.postMessage(home.channel, home.threadTs, `:hammer_and_wrench: Coder starting ${cardLink(card)}. Talk to it here.`)
     const msg: Incoming = {
       channel: home.channel,
       threadTs: home.threadTs,
@@ -1237,7 +1243,8 @@ export class SlackBot {
         ? this.options.team.context(msg.user, await this.userName(msg.user))
         : this.options.team.mentions() || undefined
     const near = await this.nearContext(key)
-    const context = [teamContext, near, command ? commandContext(command.name, previous) : undefined].filter(Boolean).join("\n\n") || undefined
+    const custom = await this.customEmoji()
+    const context = [teamContext, near, slackReplyContext(custom), command ? commandContext(command.name, previous) : undefined].filter(Boolean).join("\n\n") || undefined
     let result: TurnResult
     try {
       result = await runTurn(
@@ -1475,7 +1482,8 @@ export class SlackBot {
       thread = { sessionID: created.data.id, directory, updatedAt: Date.now() }
     }
     store.setThread(key, { ...thread, agent, updatedAt: Date.now() })
-    const context = this.options.team ? this.options.team.context(user, await this.userName(user)) : undefined
+    const teamContext = this.options.team ? this.options.team.context(user, await this.userName(user)) : undefined
+    const context = [teamContext, slackReplyContext(await this.customEmoji())].filter(Boolean).join("\n\n")
     return runTurn(engine, client, { sessionID: thread.sessionID, text, agent, context })
   }
 
@@ -1548,7 +1556,7 @@ export class SlackBot {
           .update({ channel, ts: suggestion.draft.ts, ...draftClosed(suggestion.draft.title, suggestion.draft.description, `Opened as <${card.url}|${card.identifier}>.`) })
           .catch(() => {})
       await say(
-        `:hammer_and_wrench: Opened <${card.url}|${card.identifier}>, assigned to NucBot and in progress. The coder picks it up in <#${this.options.coderChannel}> within a minute, and I'll be back here when it is merged.`,
+        `:hammer_and_wrench: Opened <${card.url}|${card.identifier}> for NucBot. Coder starts in <#${this.options.coderChannel}>; I'll report back when it is merged.`,
       )
     } catch (err) {
       await say(`✘ I could not open the card: ${err instanceof Error ? err.message : String(err)}`)
@@ -1573,7 +1581,7 @@ export class SlackBot {
       async () => {
         const result = await this.quietTurn(key, suggestion.author, mergedPrompt({ author: suggestion.author, pr, card: event.issueId! })).catch(() => undefined)
         const text = result && !result.error && result.text ? parseDraftReply(result.text).message : ""
-        await this.postMessage(channel, threadTs, text || `<@${suggestion.author}> ${pr} is merged: I just taught myself a new trick. It goes live with my next deploy. :sparkles:`)
+        await this.postMessage(channel, threadTs, text || `<@${suggestion.author}> ${pr} merged — my new trick goes live with the next deploy. :sparkles:`)
       },
       false,
     )

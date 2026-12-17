@@ -48,11 +48,11 @@ export function draftPrompt(input: { text: string; author: string; repo: string 
     [
       "How to work:",
       `- Talk to <@${input.author}> in the language they wrote in, and start your message with their mention. Write the card's title and description in English.`,
-      "- When something is unclear enough that the coder could build the wrong thing, ask at most three short questions, then stop.",
+      "- When something is unclear enough that the coder could build the wrong thing, ask at most three short questions, using bullets for more than one, then stop.",
       "- Otherwise write a draft: a title of at most 70 characters, and a description that says what should change, why, and how to tell it is done, in short markdown. Do not plan the code. You may read NucBot's Slack channels if it helps; do not write to Linear: the service opens the card.",
       "- Every later message in this thread is the person's answer or a change they want: write a new draft that takes it in.",
       "- When the person clearly says the last draft is fine, confirm it.",
-      "- Keep your message to two or three sentences. Do not repeat the draft in it: the service shows the draft under your message with a button to open the card.",
+      "- Keep your message to one or two short sentences and add a fitting emoji, including an available NucBot custom emoji. Do not repeat the draft in it: the service shows the draft under your message with a button to open the card.",
       '- End your reply with exactly one fenced `json` block and nothing after it, one of: `{"status":"questions"}`, `{"status":"draft","title":"…","description":"…"}`, `{"status":"confirmed"}`.',
     ].join("\n"),
   ].join("\n\n")
@@ -61,7 +61,7 @@ export function draftPrompt(input: { text: string; author: string; repo: string 
 export function mergedPrompt(input: { author: string; pr: string; card: string }): string {
   return [
     `The pull request for this suggestion was merged: ${input.pr} (card ${input.card}).`,
-    `Write one short, playful message for this thread, one or two sentences, in the language the thread uses: start with <@${input.author}>'s mention and tell them you added the feature to yourself, and that it goes live with NucBot's next deploy. Your whole reply is posted as the message: no json block, nothing before or after it.`,
+    `Write one short, playful sentence for this thread in its language: start with <@${input.author}>'s mention, tell them you added the feature to yourself and that it goes live with NucBot's next deploy, and add a fitting NucBot custom emoji from the available list. Your whole reply is posted as the message: no json block, nothing before or after it.`,
   ].join("\n\n")
 }
 
