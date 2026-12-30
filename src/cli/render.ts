@@ -1,6 +1,7 @@
 import os from "node:os"
 import path from "node:path"
 import { MarkdownLines } from "./markdown.ts"
+import { linearAction, linearSubject } from "../core/linear.ts"
 import type { EngineEvent } from "../engine.ts"
 import { brand, c, columns, formatTokens, println, setSpinner, truncate } from "./term.ts"
 
@@ -77,9 +78,7 @@ export function printBody(lines: string[]) {
 
 export function toolSummary(cwd: string, tool: string, input: Record<string, any>, title?: string): { name: string; arg: string } {
   if (tool.startsWith("linear_")) {
-    const action = tool.slice("linear_".length).replace(/_/g, " ")
-    const subject = input.id ?? input.issueId ?? input.query ?? input.title ?? ""
-    return { name: "Linear", arg: truncate([action, String(subject)].filter(Boolean).join(" · "), columns() - 20) }
+    return { name: "Linear", arg: truncate([linearAction(tool), linearSubject(input)].filter(Boolean).join(" · "), columns() - 20) }
   }
   const name = TOOL_NAMES[tool] ?? tool
   switch (tool) {

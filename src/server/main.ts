@@ -14,6 +14,7 @@ import { CardPickup } from "./pickup.ts"
 import { Land, parseLandTargets } from "./land.ts"
 import { DefinitionStore } from "./definitions.ts"
 import { History } from "./history.ts"
+import { missingLinearTools } from "../core/linear.ts"
 import { linearTools } from "./linear.ts"
 import { RepoCache } from "./repos.ts"
 import { Store } from "./store.ts"
@@ -93,6 +94,15 @@ async function main() {
 
   const definitions = new DefinitionStore(CONFIG_DIR, path.join(dataDir, "engine"), SLACK_AGENTS)
   definitions.build()
+
+  if (process.env.LINEAR_API_KEY)
+    void Promise.all([definitions.read(), linearTools()])
+      .then(([defs, tools]) => {
+        if (!tools.length) return console.warn("Linear: its MCP server lists no tools, so agents cannot use Linear")
+        for (const { agent, names } of missingLinearTools(defs.agents, tools))
+          console.warn(`Linear: ${agent} is allowed tools that Linear does not have: ${names.join(", ")}. Update its Linear tools in engine/agent or the admin UI`)
+      })
+      .catch((err: unknown) => console.warn(`Linear: could not check the agents' tools: ${err instanceof Error ? err.message : err}`))
 
   const granola = startGranola()
   if (granola)

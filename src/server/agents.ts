@@ -161,7 +161,7 @@ function checkServer(value: unknown, server: Server): { rest: Action; rules: Rul
   if (value === undefined && server !== "linear") return { rest, rules: [] }
   const input = (value ?? {}) as Record<string, unknown>
   if (!isAction(input.rest)) throw new Error(`${label}: pick allow, ask or deny for the tools not listed`)
-  const rules = checkRules(input.rules, label, /^[a-z0-9_*]+$/)
+  const rules = checkRules(input.rules, label, /^[A-Za-z0-9_*]+$/)
   if (rules.some(([k]) => k === "*")) throw new Error(`${label}: set * with the choice for tools not listed, not as a rule`)
   return { rest: input.rest, rules }
 }

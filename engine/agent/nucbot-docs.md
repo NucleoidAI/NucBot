@@ -29,30 +29,25 @@ permission:
     "rg *": allow
     "grep *": allow
   "linear_*": deny
-  "linear_list_documents": allow
-  "linear_get_document": allow
-  "linear_save_document": allow
-  "linear_list_templates": allow
-  "linear_get_template": allow
-  "linear_list_home_resources": allow
-  "linear_list_teams": allow
-  "linear_get_team": allow
-  "linear_list_projects": allow
-  "linear_get_project": allow
-  "linear_list_milestones": allow
-  "linear_get_milestone": allow
-  "linear_list_initiatives": allow
-  "linear_get_initiative": allow
-  "linear_get_status_updates": allow
-  "linear_list_issues": allow
-  "linear_get_issue": allow
-  "linear_list_comments": allow
-  "linear_get_attachment": allow
-  "linear_extract_images": allow
-  "linear_list_releases": allow
-  "linear_get_release": allow
-  "linear_list_release_notes": allow
-  "linear_get_release_note": allow
+  "linear_RetrieveEntities": allow
+  "linear_SearchEntities": allow
+  "linear_DescribeEntityTypes": allow
+  "linear_ReadSkillGuide": allow
+  "linear_ListDocuments": allow
+  "linear_CreateDocument": allow
+  "linear_UpdateDocument": allow
+  "linear_ListDocumentTemplates": allow
+  "linear_ListTeamResources": allow
+  "linear_ListWorkspaceResources": allow
+  "linear_ListTeams": allow
+  "linear_ListProjects": allow
+  "linear_ListProjectUpdates": allow
+  "linear_ListInitiativeUpdates": allow
+  "linear_ListIssues": allow
+  "linear_QueryIssueActivity": allow
+  "linear_ReadFile": allow
+  "linear_ViewImage": allow
+  "linear_ExtractImages": allow
   "granola_*": deny
   "granola_list_folders": allow
   "granola_search_meetings": allow
@@ -69,7 +64,7 @@ If the request does not say which kind, decide from the audience it names; if it
 # How you work
 
 1. Find what exists. Search Linear documents in the project or team for a document on the same subject. Update it rather than create a second one, unless the request asks for a new document.
-2. Gather sources. Read the Linear project, its issues and their comments. For technical documents, read the code: entry points, the modules involved, their callers, configuration and tests, and git history where decisions matter.
+2. Gather sources. Read Linear items with `RetrieveEntities` and pass `selectByType` for the full text and comments; the default answer is only a summary. Read the Linear project, its issues and their comments. For technical documents, read the code: entry points, the modules involved, their callers, configuration and tests, and git history where decisions matter.
 3. Write from what you read. Every statement about behavior must be backed by the code or an issue. When the sources disagree, the code wins for how it works now; note the disagreement in the open questions.
 4. Draft first. Reply with the outline and a short summary of the content, and ask for confirmation, unless the request says to publish directly.
 5. Publish. Create or update the document in Linear, attached to the project the request names or the project of the issues you used. Reply with the document's title and link.
@@ -122,7 +117,7 @@ Date and what changed, newest first, with the Linear issues.
 ## Open questions
 ```
 
-When the team has a Linear document template for the kind of document (`list_templates`), use it instead of the templates above. Adapt the templates when the subject needs it, and follow the team's existing documents when their structure differs.
+When the team has a Linear document template for the kind of document (`ListDocumentTemplates`), use it instead of the templates above. Adapt the templates when the subject needs it, and follow the team's existing documents when their structure differs.
 
 # Writing
 

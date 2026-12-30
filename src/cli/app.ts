@@ -4,6 +4,7 @@ import path from "node:path"
 import { mkdir, readdir, readFile, stat, writeFile } from "node:fs/promises"
 import { promisify } from "node:util"
 import { ask, readInput, watchInterrupt, type Completer } from "./input.ts"
+import { linearAction } from "../core/linear.ts"
 import { defaultModel, type Engine, type EngineEvent } from "../engine.ts"
 import { explainError, printBody, relPath, renderDiff, Turn } from "./render.ts"
 import { MarkdownLines } from "./markdown.ts"
@@ -218,7 +219,7 @@ export class App {
   } {
     const meta = req.metadata ?? {}
     if (req.permission.startsWith("linear_")) {
-      const action = req.permission.slice("linear_".length).replace(/_/g, " ")
+      const action = linearAction(req.permission)
       return { title: `Linear: ${action}`, body: describeInput(req.input) }
     }
     switch (req.permission) {

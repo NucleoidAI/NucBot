@@ -3,6 +3,7 @@ import { Cron } from "croner"
 import type { WebClient } from "@slack/web-api"
 import type { Command, OpencodeClient } from "@opencode-ai/sdk/v2"
 import type { Engine } from "../engine.ts"
+import { linearAction, linearSubject } from "../core/linear.ts"
 import { waitFor } from "../core/wait.ts"
 import { runTurn, type PermissionReply, type PermissionRequest, type ToolStep, type TurnResult } from "../core/turn.ts"
 import { RepoNotAccessible, type RepoRef } from "../github/account.ts"
@@ -180,8 +181,8 @@ const help = (current: string) => [
 function stepLabel(step: ToolStep): string {
   const input = step.input
   if (step.tool.startsWith("linear_")) {
-    const action = step.tool.slice("linear_".length).replace(/_/g, " ")
-    const subject = String(input.id ?? input.issueId ?? input.query ?? input.title ?? "").replace(/\s+/g, " ").slice(0, 80)
+    const action = linearAction(step.tool)
+    const subject = linearSubject(input)
     return subject ? `Linear ${action}: \`${subject.replace(/`/g, "'")}\`` : `Linear ${action}`
   }
   if (step.tool.startsWith("granola_")) {

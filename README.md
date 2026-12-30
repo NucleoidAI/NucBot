@@ -228,7 +228,7 @@ nucbot "summarize what is left in this cycle for the Web team"
 | Create or update documents      | asks for approval   | denied    | denied            | allowed |
 | Anything else                   | asks for approval   | denied    | denied            | denied  |
 
-The rules live in the `linear_*` entries of each file in `engine/agent/`; each Slack agent lists the Linear tools it may use by name. Linear's tools cannot delete issues. The key is passed to the agent server in its configuration, so the agent can read it, as it can read the model provider's key.
+The rules live in the `linear_*` entries of each file in `engine/agent/`; each Slack agent lists the Linear tools it may use by name. Linear's server also has tools that delete issues and projects or merge pull requests: the Slack agents are not allowed them, and the terminal agent asks first. When Linear renames its tools, the names in these files must follow; at startup the service logs a warning for every allowed tool that Linear does not have. The key is passed to the agent server in its configuration, so the agent can read it, as it can read the model provider's key.
 
 ## Granola
 

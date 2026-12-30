@@ -23,10 +23,16 @@ permission:
     "grep *": allow
     "which *": allow
   "linear_*": ask
-  "linear_get_*": allow
-  "linear_list_*": allow
-  "linear_search_*": allow
-  "linear_extract_images": allow
+  "linear_List*": allow
+  "linear_Get*": allow
+  "linear_Query*": allow
+  "linear_Search*": allow
+  "linear_RetrieveEntities": allow
+  "linear_DescribeEntityTypes": allow
+  "linear_ReadSkillGuide": allow
+  "linear_ReadFile": allow
+  "linear_ViewImage": allow
+  "linear_ExtractImages": allow
   "granola_*": deny
 ---
 
